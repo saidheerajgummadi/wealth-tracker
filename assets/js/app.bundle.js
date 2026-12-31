@@ -54,7 +54,9 @@ const LEGACY_STORAGE_KEYS = {
 // the raw keys are shared privately. Keys are matched case-insensitively.
 const ACCESS_KEY_USERS = Object.freeze([
   { name: 'Dheeraj', keyHash: 'f630c776351910d62864904aaf797bef3b7c1c49b8e5309f3a509f1ddcf61cd7' },
-  { name: 'Lasya', keyHash: '3f0fef075f491a54f3d11d5d8a7ace0ad4770d09bcc879d4807f59d5bc91f5f4' }
+  { name: 'Lasya', keyHash: '3f0fef075f491a54f3d11d5d8a7ace0ad4770d09bcc879d4807f59d5bc91f5f4' },
+  // Admin key unlocks the hidden Activity & Access tab (Audit Log + Access Log).
+  { name: 'Admin', keyHash: '37f9080c2e0f7e43bccb1001ad2b6da094c5d77eaa4c12da2df39743f7ecbe41', admin: true }
 ]);
 
 async function sha256Hex(text) {
@@ -71,7 +73,7 @@ async function identifyAccessKey(raw) {
   const hash = await sha256Hex(key);
   if (!hash) return null;
   for (const user of ACCESS_KEY_USERS) {
-    if (user.keyHash === hash) return { name: user.name };
+    if (user.keyHash === hash) return { name: user.name, admin: !!user.admin };
   }
   return null;
 }
@@ -526,20 +528,24 @@ function toIsoTimestamp(value) {
   return isNaN(ms) ? s : new Date(ms).toISOString();
 }
 
+// All displayed times are rendered in IST (Asia/Kolkata) regardless of the
+// viewer's device timezone; stored values stay ISO-8601 UTC for sorting.
+const IST_TIME_ZONE = 'Asia/Kolkata';
+
 function formatDateTime(val, { seconds = false } = {}) {
   if (!val) return '—';
   const d = new Date(val);
   if (isNaN(d.getTime())) return String(val);
-  const opts = { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' };
+  const opts = { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: IST_TIME_ZONE };
   if (seconds) opts.second = '2-digit';
-  return d.toLocaleString('en-IN', opts);
+  return `${d.toLocaleString('en-IN', opts)} IST`;
 }
 
 function formatUpdatedAt(val) {
   if (!val) return '—';
   const d = new Date(val);
   if (isNaN(d.getTime())) return escapeHtml(String(val));
-  return d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return `${d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: IST_TIME_ZONE })} IST`;
 }
 
 // ---------- Duration helpers (Access Log) -----------------------------------
@@ -4250,6 +4256,10 @@ function setGateStatus(message, tone = 'info') {
   el.className = `rounded-xl px-3.5 py-2.5 text-xs font-medium leading-relaxed ${tones[tone] || tones.info}`;
 }
 
+function isAdmin() {
+  return !!(state.accessGrant && state.accessGrant.admin);
+}
+
 function updateAuthGateUI() {
   const gate = $('auth-gate');
   const header = $('app-header');
@@ -4258,6 +4268,9 @@ function updateAuthGateUI() {
   if (gate) gate.classList.toggle('hidden', allowed);
   if (header) header.classList.toggle('hidden', !allowed);
   if (main) main.classList.toggle('hidden', !allowed);
+  // The Activity & Access tab (Audit Log + Access Log) is admin-key only.
+  const adminTab = $('nav-activity');
+  if (adminTab) adminTab.classList.toggle('hidden', !isAdmin());
 }
 
 async function verifyAuthorizedUser(client) {
@@ -5445,11 +5458,11 @@ async function handleGateUnlock(e) {
   try {
     const identity = await identifyAccessKey(key);
     if (!identity) {
-      setGateStatus('Incorrect access key. Dheeraj and Lasya each have a different key — use the one shared with you.', 'error');
+      setGateStatus('Incorrect access key — use the key shared with you.', 'error');
       if (input) { input.value = ''; input.focus(); }
       return;
     }
-    state.accessGrant = { name: identity.name, at: new Date().toISOString() };
+    state.accessGrant = { name: identity.name, admin: !!identity.admin, at: new Date().toISOString() };
     state.authorized = true;
     state.actor = actorFromGrant(state.accessGrant);
     state.sessionId = newSessionId();
@@ -9256,12 +9269,14 @@ function populateAllDropdowns() {
 function switchTab(tabId) {
   const panel = $(`tab-${tabId}`);
   if (!panel) return;
+  if (tabId === 'activity' && !isAdmin()) { switchTab('overview'); return; }
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
   panel.classList.remove('hidden');
 
   document.querySelectorAll('.nav-tab').forEach(btn => {
     const active = btn.dataset.tab === tabId;
-    btn.className = `nav-tab px-3.5 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition ${
+    const adminHidden = btn.id === 'nav-activity' && !isAdmin();
+    btn.className = `nav-tab ${adminHidden ? 'hidden ' : ''}px-3.5 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition ${
       active ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
     }`;
     btn.setAttribute('aria-selected', active ? 'true' : 'false');

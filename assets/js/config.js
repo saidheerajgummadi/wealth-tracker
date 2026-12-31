@@ -48,7 +48,9 @@ export const LEGACY_STORAGE_KEYS = {
 // the raw keys are shared privately. Keys are matched case-insensitively.
 export const ACCESS_KEY_USERS = Object.freeze([
   { name: 'Dheeraj', keyHash: 'f630c776351910d62864904aaf797bef3b7c1c49b8e5309f3a509f1ddcf61cd7' },
-  { name: 'Lasya', keyHash: '3f0fef075f491a54f3d11d5d8a7ace0ad4770d09bcc879d4807f59d5bc91f5f4' }
+  { name: 'Lasya', keyHash: '3f0fef075f491a54f3d11d5d8a7ace0ad4770d09bcc879d4807f59d5bc91f5f4' },
+  // Admin key unlocks the hidden Activity & Access tab (Audit Log + Access Log).
+  { name: 'Admin', keyHash: '37f9080c2e0f7e43bccb1001ad2b6da094c5d77eaa4c12da2df39743f7ecbe41', admin: true }
 ]);
 
 export async function sha256Hex(text) {
@@ -65,7 +67,7 @@ export async function identifyAccessKey(raw) {
   const hash = await sha256Hex(key);
   if (!hash) return null;
   for (const user of ACCESS_KEY_USERS) {
-    if (user.keyHash === hash) return { name: user.name };
+    if (user.keyHash === hash) return { name: user.name, admin: !!user.admin };
   }
   return null;
 }

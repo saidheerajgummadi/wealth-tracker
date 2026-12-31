@@ -487,8 +487,9 @@ test('github client base64 helpers and conflict detection', () => {
 });
 
 test('access keys identify key holders without any email dependency', async () => {
-  assert.deepEqual(await identifyAccessKey('DL-5A30D5-39970D-4D48F1'), { name: 'Lasya' });
-  assert.deepEqual(await identifyAccessKey('  dl-5a30d5-39970d-4d48f1  '), { name: 'Lasya' });
+  assert.deepEqual(await identifyAccessKey('DL-5A30D5-39970D-4D48F1'), { name: 'Lasya', admin: false });
+  assert.deepEqual(await identifyAccessKey('  dl-5a30d5-39970d-4d48f1  '), { name: 'Lasya', admin: false });
+  assert.deepEqual(await identifyAccessKey('WT-ADMIN-B28F-FE63-950F'), { name: 'Admin', admin: true });
   assert.equal(await identifyAccessKey('DL-WRONG-KEY'), null);
   assert.equal(await identifyAccessKey(''), null);
 });

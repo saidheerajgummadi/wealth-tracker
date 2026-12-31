@@ -227,20 +227,24 @@ export function toIsoTimestamp(value) {
   return isNaN(ms) ? s : new Date(ms).toISOString();
 }
 
+// All displayed times are rendered in IST (Asia/Kolkata) regardless of the
+// viewer's device timezone; stored values stay ISO-8601 UTC for sorting.
+export const IST_TIME_ZONE = 'Asia/Kolkata';
+
 export function formatDateTime(val, { seconds = false } = {}) {
   if (!val) return '—';
   const d = new Date(val);
   if (isNaN(d.getTime())) return String(val);
-  const opts = { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' };
+  const opts = { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: IST_TIME_ZONE };
   if (seconds) opts.second = '2-digit';
-  return d.toLocaleString('en-IN', opts);
+  return `${d.toLocaleString('en-IN', opts)} IST`;
 }
 
 export function formatUpdatedAt(val) {
   if (!val) return '—';
   const d = new Date(val);
   if (isNaN(d.getTime())) return escapeHtml(String(val));
-  return d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return `${d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: IST_TIME_ZONE })} IST`;
 }
 
 // ---------- Duration helpers (Access Log) -----------------------------------
