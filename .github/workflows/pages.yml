@@ -1,0 +1,51 @@
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: ['main']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Stage static site
+        run: |
+          mkdir -p _site
+          cp index.html .nojekyll _site/
+          cp -r assets data _site/
+
+      - name: Inject runtime config from repository secrets
+        env:
+          WEALTH_TRACKER_PAT: ${{ secrets.WEALTH_TRACKER_PAT }}
+          WEALTH_TRACKER_REPO: ${{ secrets.WEALTH_TRACKER_REPO }}
+          WEALTH_TRACKER_BRANCH: ${{ secrets.WEALTH_TRACKER_BRANCH }}
+          WEALTH_TRACKER_WORKBOOK_PATH: ${{ secrets.WEALTH_TRACKER_WORKBOOK_PATH }}
+        run: node scripts/build-static-config.mjs --out _site/assets/js/runtime-config.js
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,12 @@
+node_modules/
+_site/
+*.log
+.DS_Store
+Thumbs.db
+*.tmp
+~$*.xlsx
+.env
+.env.*
+!.env.example
+secrets.env
+*.env
