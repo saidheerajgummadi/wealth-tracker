@@ -4268,9 +4268,8 @@ function updateAuthGateUI() {
   if (gate) gate.classList.toggle('hidden', allowed);
   if (header) header.classList.toggle('hidden', !allowed);
   if (main) main.classList.toggle('hidden', !allowed);
-  // The Activity & Access tab (Audit Log + Access Log) is admin-key only.
-  const adminTab = $('nav-activity');
-  if (adminTab) adminTab.classList.toggle('hidden', !isAdmin());
+  // Audit Log & Access Log tabs are admin-key only.
+  document.querySelectorAll('.nav-tab[data-admin]').forEach(btn => btn.classList.toggle('hidden', !isAdmin()));
 }
 
 async function verifyAuthorizedUser(client) {
@@ -9269,13 +9268,13 @@ function populateAllDropdowns() {
 function switchTab(tabId) {
   const panel = $(`tab-${tabId}`);
   if (!panel) return;
-  if (tabId === 'activity' && !isAdmin()) { switchTab('overview'); return; }
+  if ((tabId === 'activity' || tabId === 'access') && !isAdmin()) { switchTab('overview'); return; }
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
   panel.classList.remove('hidden');
 
   document.querySelectorAll('.nav-tab').forEach(btn => {
     const active = btn.dataset.tab === tabId;
-    const adminHidden = btn.id === 'nav-activity' && !isAdmin();
+    const adminHidden = btn.hasAttribute('data-admin') && !isAdmin();
     btn.className = `nav-tab ${adminHidden ? 'hidden ' : ''}px-3.5 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition ${
       active ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
     }`;
@@ -9295,7 +9294,7 @@ function switchTab(tabId) {
     renderLiabilitiesTab();
   }
   if (tabId === 'categories') renderCategoriesTab();
-  if (tabId === 'activity') renderActivityTab();
+  if (tabId === 'activity' || tabId === 'access') renderActivityTab();
 }
 
 function updateWorkbookInfo() {
