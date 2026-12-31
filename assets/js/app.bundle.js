@@ -5922,7 +5922,7 @@ function renderOverview() {
     options: {
       responsive: true, maintainAspectRatio: false,
       plugins: { legend: { display: false } },
-      scales: { y: { beginAtZero: true, grid: { color: '#f1f5f9' } }, x: { grid: { display: false } } }
+      scales: { y: { beginAtZero: true, grid: { color: chartGridColor() } }, x: { grid: { display: false } } }
     }
   }, Object.keys(expByTier).length === 0);
 
@@ -5935,7 +5935,7 @@ function renderOverview() {
     options: {
       indexAxis: 'y', responsive: true, maintainAspectRatio: false,
       plugins: { legend: { display: false } },
-      scales: { x: { beginAtZero: true, grid: { color: '#f1f5f9' } }, y: { grid: { display: false }, ticks: { font: { size: 10 } } } }
+      scales: { x: { beginAtZero: true, grid: { color: chartGridColor() } }, y: { grid: { display: false }, ticks: { font: { size: 10 } } } }
     }
   }, Object.keys(invByCat).length === 0);
 
@@ -5952,7 +5952,7 @@ function renderOverview() {
     options: {
       responsive: true, maintainAspectRatio: false,
       plugins: { legend: { position: 'top', labels: { boxWidth: 10, font: { size: 11 } } } },
-      scales: { y: { beginAtZero: true, grid: { color: '#f1f5f9' } }, x: { grid: { display: false } } }
+      scales: { y: { beginAtZero: true, grid: { color: chartGridColor() } }, x: { grid: { display: false } } }
     }
   }, owners.length === 0);
 
@@ -5983,7 +5983,7 @@ function renderOverview() {
     options: {
       responsive: true, maintainAspectRatio: false,
       plugins: { legend: { position: 'top', labels: { boxWidth: 10, font: { size: 11 } } } },
-      scales: { y: { beginAtZero: true, grid: { color: '#f1f5f9' } }, x: { grid: { display: false }, ticks: { font: { size: 10 } } } }
+      scales: { y: { beginAtZero: true, grid: { color: chartGridColor() } }, x: { grid: { display: false }, ticks: { font: { size: 10 } } } }
     }
   }, months.length === 0);
 
@@ -8515,7 +8515,7 @@ function renderLiabilityChart() {
         y: {
           stacked: true,
           beginAtZero: true,
-          grid: { color: '#f1f5f9' },
+          grid: { color: chartGridColor() },
           ticks: { callback: value => '₹' + Number(value).toLocaleString('en-IN', { maximumFractionDigits: 0 }) }
         }
       }
@@ -10243,6 +10243,26 @@ function bindEvents() {
   window.addEventListener('offline', onOffline);
 }
 
+// ---------- Theme (dark mode) ---------------------------------------------------
+function isDarkTheme() {
+  return typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+}
+
+function chartGridColor() {
+  return isDarkTheme() ? '#334155' : '#f1f5f9';
+}
+
+function applyChartTheme() {
+  if (typeof globalThis.Chart === 'undefined' || !globalThis.Chart.defaults) return;
+  globalThis.Chart.defaults.color = isDarkTheme() ? '#94a3b8' : '#666';
+  globalThis.Chart.defaults.borderColor = isDarkTheme() ? '#1e293b' : '#e5e7eb';
+}
+
+function onThemeChange() {
+  applyChartTheme();
+  refreshAll();
+}
+
 // ---------- Startup ---------------------------------------------------------
 async function init() {
   removeKey(STORAGE_KEYS.accessGrant); // legacy persisted grants no longer unlock on reload
@@ -10259,6 +10279,8 @@ async function init() {
   } else {
     setGateStatus('Enter your access key to unlock the tracker.', 'info');
   }
+  applyChartTheme();
+  document.addEventListener('wt:themechange', onThemeChange);
   refreshAll();
 
   if (state.connected) {

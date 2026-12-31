@@ -9,6 +9,55 @@
   <title>Dheeraj &amp; Lasya — Wealth Tracker (CorpusIQ)</title>
   <link rel="preload" href="assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="assets/css/app.css" />
+  <link rel="stylesheet" href="assets/css/dark.css" />
+  <script>
+    // Theme bootstrap — runs before first paint to avoid a flash of the wrong theme.
+    (function () {
+      var KEY = 'wt-theme';
+      var mq = window.matchMedia('(prefers-color-scheme: dark)');
+      var stored = null;
+      try { stored = localStorage.getItem(KEY); } catch (e) {}
+      function resolve() {
+        return stored === 'dark' || stored === 'light' ? stored : (mq.matches ? 'dark' : 'light');
+      }
+      function apply() {
+        var theme = resolve();
+        document.documentElement.classList.toggle('dark', theme === 'dark');
+        document.documentElement.style.colorScheme = theme;
+      }
+      apply();
+      if (mq.addEventListener) mq.addEventListener('change', apply);
+      window.wtTheme = {
+        get: resolve,
+        set: function (t) {
+          stored = t === 'dark' ? 'dark' : 'light';
+          try { localStorage.setItem(KEY, stored); } catch (e) {}
+          apply();
+          document.dispatchEvent(new CustomEvent('wt:themechange', { detail: { theme: stored } }));
+          updateIcon();
+        },
+        toggle: function () { this.set(resolve() === 'dark' ? 'light' : 'dark'); }
+      };
+      function updateIcon() {
+        var dark = resolve() === 'dark';
+        var sun = document.getElementById('theme-icon-sun');
+        var moon = document.getElementById('theme-icon-moon');
+        if (sun) sun.classList.toggle('hidden', dark);
+        if (moon) moon.classList.toggle('hidden', !dark);
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function () {
+          var btn = document.getElementById('btn-theme-toggle');
+          if (btn) btn.addEventListener('click', function () { window.wtTheme.toggle(); });
+          updateIcon();
+        });
+      } else {
+        var btn = document.getElementById('btn-theme-toggle');
+        if (btn) btn.addEventListener('click', function () { window.wtTheme.toggle(); });
+        updateIcon();
+      }
+    })();
+  </script>
 </head>
 <body class="min-h-screen antialiased selection:bg-indigo-100 selection:text-indigo-900">
 
@@ -92,6 +141,14 @@
               <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
             </svg>
             Sync
+          </button>
+          <button id="btn-theme-toggle" type="button" title="Toggle dark mode" aria-label="Toggle dark mode" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition">
+            <svg id="theme-icon-sun" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+            </svg>
+            <svg id="theme-icon-moon" class="w-3.5 h-3.5 hidden" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" />
+            </svg>
           </button>
           <button id="btn-lock" type="button" title="Lock the tracker — sign out and return to the access-key screen" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition">
             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">

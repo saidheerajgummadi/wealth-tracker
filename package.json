@@ -11,10 +11,11 @@
     "watch:css": "tailwindcss -i ./assets/css/input.css -o ./assets/css/app.css --watch",
     "build:workbook": "node scripts/build-workbook.mjs",
     "build:workbook-bundle": "node scripts/build-workbook-bundle.mjs",
-    "build": "npm run build:css && npm run build:js && npm run build:workbook && npm run build:workbook-bundle",
+    "build": "npm run build:css && npm run build:dark-css && npm run build:js && npm run build:workbook && npm run build:workbook-bundle",
     "dev": "node scripts/serve.mjs",
     "test": "node --test tests/*.test.mjs",
-    "test:e2e": "node tests/e2e.mjs"
+    "test:e2e": "node tests/e2e.mjs",
+    "build:dark-css": "node scripts/build-dark-css.mjs"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.2.8",
