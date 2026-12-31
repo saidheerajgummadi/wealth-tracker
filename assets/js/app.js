@@ -3760,8 +3760,17 @@ function bindCorpusIqEvents() {
 // ---------- TAB 5: INVESTMENTS ------------------------------------------------------
 const ASSET_PHASES = ['Pre-Marriage', 'Post-Marriage', 'Real Estate'];
 const REQUIRED_ASSET_CATEGORIES = [STOCK_PORTFOLIO_CATEGORY, 'Mutual Funds', 'PPF', 'EPF'];
+// Categories whose rows are transaction ledgers (contributions / interest
+// credits) rather than holdings — they collapse to "1 account" in counts and
+// render an account panel with editable transaction sub-rows.
+const TXN_LEDGER_CATEGORIES = new Set(['PPF']);
 const phaseExpandKey = (phase) => `phase::${phase}`;
 const categoryExpandKey = (phase, category) => `phase::${phase}::category::${category}`;
+const ownerExpandKey = (phase, category, owner) => `phase::${phase}::category::${category}::owner::${owner}`;
+// Post-Marriage categories always show these two owner nodes first; any other
+// owners present in the data are appended after them.
+const ASSET_OWNER_ORDER = ['Dheeraj', 'Lasya'];
+const rowOwnerName = (r) => String((r && r.owner) || '').trim() || 'Unassigned';
 const assetCategoryLabel = (category) => portfolioCategoryLabel(category) || category || '—';
 
 function onInvestmentPhaseChange() {
@@ -3795,7 +3804,10 @@ function onInvestmentSearchInput() {
     state.investments.forEach(r => {
       const phase = investmentPhase(r);
       state.expandedPortfolios.add(phaseExpandKey(phase));
-      if (r.category) state.expandedPortfolios.add(categoryExpandKey(phase, r.category));
+      if (r.category) {
+        state.expandedPortfolios.add(categoryExpandKey(phase, r.category));
+        if (phase === 'Post-Marriage') state.expandedPortfolios.add(ownerExpandKey(phase, r.category, rowOwnerName(r)));
+      }
     });
   }
   renderInvestmentsTab();
@@ -3813,7 +3825,14 @@ function renderInvestmentsTab() {
   const realEstateRows = all.filter(r => investmentPhase(r) === 'Real Estate');
   const totalCurrentAll = sumCurrent(postRows) + sumCurrent(realEstateRows);
   const totalInvestedAll = sumInvested(postRows) + sumInvested(realEstateRows);
-  const assetHoldingCount = postRows.length + realEstateRows.length;
+  const isTxnLedgerRow = (r) => TXN_LEDGER_CATEGORIES.has(r.category);
+  const displayHoldingCount = (rows) => {
+    const txnCats = new Set();
+    let n = 0;
+    rows.forEach(r => { if (isTxnLedgerRow(r)) txnCats.add(r.category); else n++; });
+    return n + txnCats.size;
+  };
+  const assetHoldingCount = displayHoldingCount(postRows) + displayHoldingCount(realEstateRows);
   const overallGain = totalCurrentAll - totalInvestedAll;
   const overallPct = totalInvestedAll > 0 ? (overallGain / totalInvestedAll) * 100 : 0;
   const preInv = sumInvested(preRows), preCurr = sumCurrent(preRows);
@@ -3829,8 +3848,8 @@ function renderInvestmentsTab() {
   if (kpiHost) {
     kpiHost.innerHTML =
       invKpi('Total Assets', formatINR(totalCurrentAll), `${assetHoldingCount} holding${assetHoldingCount === 1 ? '' : 's'} • Post-Marriage + Real Estate • Invested ${formatINR(totalInvestedAll)}`, 'text-slate-900') +
-      invKpi('Pre-Marriage Benchmark', formatINR(preCurr), `${preRows.length} holding${preRows.length === 1 ? '' : 's'} • Invested ${formatINR(preInv)} • benchmark only`, 'text-amber-600') +
-      invKpi('Post-Marriage Assets', formatINR(postCurr), `${postRows.length} holding${postRows.length === 1 ? '' : 's'} • Invested ${formatINR(postInv)}`, 'text-sky-600') +
+      invKpi('Pre-Marriage Benchmark', formatINR(preCurr), `${displayHoldingCount(preRows)} holding${displayHoldingCount(preRows) === 1 ? '' : 's'} • Invested ${formatINR(preInv)} • benchmark only`, 'text-amber-600') +
+      invKpi('Post-Marriage Assets', formatINR(postCurr), `${displayHoldingCount(postRows)} holding${displayHoldingCount(postRows) === 1 ? '' : 's'} • Invested ${formatINR(postInv)}`, 'text-sky-600') +
       invKpi('Overall Gain / Loss', `${overallGain >= 0 ? '+' : ''}${formatINR(overallGain)}`, `${overallGain >= 0 ? '+' : ''}${overallPct.toFixed(1)}% on invested`, overallGain >= 0 ? 'text-emerald-600' : 'text-rose-600');
   }
 
@@ -3909,11 +3928,11 @@ function renderInvestmentsTab() {
     const chevronHtml = expandKey
       ? `<button type="button" data-action="toggle-portfolio" data-key="${escapeHtml(expandKey)}" aria-expanded="${expanded}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${escapeHtml(expandLabel || title)}" title="${expanded ? 'Collapse' : 'Expand'} ${escapeHtml(expandLabel || title)}" class="inline-flex items-center justify-center w-5 h-5 rounded text-indigo-600 hover:bg-indigo-50 transition shrink-0">${invChevron(expanded)}</button>`
       : '';
-    // Visual hierarchy accent without extra horizontal padding, so nested rows
-    // stay within the compact ledger width at 1024px.
-    const tdStyle = indent > 0 ? ` style="box-shadow:inset ${Math.min(indent, 2) * 2}px 0 0 #cbd5e1"` : '';
-    return `<td class="px-2 py-2"${tdStyle}>
-      <div class="flex items-center gap-1">
+    // Indent nested levels so sub-nodes (category → owner → holdings) are
+    // visually stepped in from their parents.
+    const padPx = indent * 16;
+    return `<td class="px-2 py-2">
+      <div class="flex items-center gap-1"${padPx ? ` style="padding-left:${padPx}px"` : ''}>
         ${chevronHtml}
         <div class="min-w-0">
           ${titleHtml}
@@ -3949,8 +3968,8 @@ function renderInvestmentsTab() {
       </button>
     </span>`;
   const invActionsCell = (id) => `<td class="px-2 py-2 text-right whitespace-nowrap">${invActionButtons(id)}</td>`;
-  const invAddButton = (phase, category = '') => `
-    <button type="button" data-action="add-investment" data-phase="${escapeHtml(phase)}"${category ? ` data-category="${escapeHtml(category)}"` : ''} title="${category ? `Add ${escapeHtml(assetCategoryLabel(category))} asset` : `Add asset to ${escapeHtml(phase)}`}" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-semibold text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 border border-indigo-200 whitespace-nowrap">
+  const invAddButton = (phase, category = '', owner = '') => `
+    <button type="button" data-action="add-investment" data-phase="${escapeHtml(phase)}"${category ? ` data-category="${escapeHtml(category)}"` : ''}${owner ? ` data-owner="${escapeHtml(owner)}"` : ''} title="${category ? `Add ${escapeHtml(assetCategoryLabel(category))} asset` : `Add asset to ${escapeHtml(phase)}`}" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-semibold text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 border border-indigo-200 whitespace-nowrap">
       <span aria-hidden="true">+</span><span>Add</span>
     </button>`;
 
@@ -4078,6 +4097,104 @@ function renderInvestmentsTab() {
                 <td class="px-2 py-1.5 text-right tabular-nums whitespace-nowrap ${pos ? 'text-emerald-600' : 'text-rose-600'}">${pos ? '+' : '-'}${formatINR2(Math.abs(gain))}</td>
                 <td class="px-2 py-1.5 text-right tabular-nums whitespace-nowrap ${pos ? 'text-emerald-600' : 'text-rose-600'}">${pos ? '+' : '-'}${Math.abs(pct).toFixed(2)}%</td>
                 <td class="px-2 py-1.5"></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>`;
+  };
+
+  // Transaction-ledger categories (PPF): the category expands to a single
+  // account row — owner, invested, current — with every contribution / interest
+  // credit as an editable sub-row underneath.
+  const renderTxnLedgerPanel = (rows, phase, category, owner = '') => {
+    const invested = sumInvested(rows);
+    const current = sumCurrent(rows);
+    const gain = current - invested;
+    const pct = invested > 0 ? (gain / invested) * 100 : 0;
+    const pos = gain >= 0;
+    const owners = [...new Set(rows.map(r => r.owner).filter(Boolean))];
+    const ownerText = owner || (owners.length <= 1 ? (owners[0] || '—') : `${owners.length} owners`);
+    const ownerPreset = owner && owner !== 'Unassigned' ? owner : '';
+    const label = assetCategoryLabel(category);
+    const acctNo = (() => {
+      const m = /A\/c\s*(\d+)/i.exec(String((rows[0] && rows[0].platform) || ''));
+      return m ? m[1] : '';
+    })();
+    const dates = rows.map(r => r.date).filter(Boolean).sort();
+    const range = dates.length > 1
+      ? `${compactInvDate(dates[0])} → ${compactInvDate(dates[dates.length - 1])}`
+      : (dates[0] ? compactInvDate(dates[0]) : '—');
+
+    const txnKind = (r) => (/interest/i.test(String(r.type || '')) || /interest credit/i.test(String(r.notes || '')))
+      ? 'Interest credit' : 'Deposit';
+    const txnDetail = (r) => {
+      const parts = String(r.platform || '').split('•').map(s => s.trim()).filter(Boolean);
+      const chan = parts.length > 1 ? parts[parts.length - 1] : (parts[0] || '—');
+      const bal = /balance after txn\s*₹?([\d,]+)/i.exec(String(r.notes || ''));
+      return `${chan}${bal ? ` • bal ${formatINR(Number(bal[1].replace(/,/g, '')))}` : ''}`;
+    };
+    const numCell = (value, cls = 'text-slate-700') => `<td class="px-2 py-1.5 text-right tabular-nums text-[11px] whitespace-nowrap ${cls}">${value}</td>`;
+
+    const txnRows = rows.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))).map(r => {
+      const kind = txnKind(r);
+      const g = Number(r.current || 0) - Number(r.invested || 0);
+      const gp = Number(r.invested) > 0 ? (g / Number(r.invested)) * 100 : 0;
+      const ok = g >= 0;
+      const invVal = Number(r.invested) || 0;
+      return `
+        <tr class="hover:bg-slate-50 transition">
+          <td class="px-2 py-1.5 font-medium text-slate-900 whitespace-nowrap">${escapeHtml(kind)}</td>
+          <td class="px-2 py-1.5 text-slate-600 whitespace-nowrap">${escapeHtml(compactInvDate(r.date))}</td>
+          <td class="px-2 py-1.5 text-slate-600 whitespace-nowrap">${escapeHtml(txnDetail(r))}</td>
+          ${numCell(invVal > 0 ? formatINR(invVal) : '—')}
+          ${numCell(formatINR(r.current), 'font-semibold text-slate-900')}
+          ${numCell(`${ok ? '+' : '-'}${formatINR(Math.abs(g))} <span class="text-[10px] font-normal">(${ok ? '+' : '-'}${Math.abs(gp).toFixed(1)}%)</span>`, `font-semibold ${ok ? 'text-emerald-600' : 'text-rose-600'}`)}
+          <td class="px-2 py-1.5 text-right whitespace-nowrap">${invActionButtons(r.id)}</td>
+        </tr>`;
+    }).join('');
+
+    const phaseAttr = escapeHtml(phase);
+    const catAttr = escapeHtml(category);
+    return `
+      <div class="rounded-lg border border-slate-200 bg-white overflow-hidden shadow-sm">
+        <div class="px-2.5 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+          <span class="font-semibold text-slate-700 whitespace-nowrap truncate">${escapeHtml(label)} account${acctNo ? ` • A/c ${escapeHtml(acctNo)}` : ''} — ${rows.length} transaction${rows.length === 1 ? '' : 's'}</span>
+          <span class="whitespace-nowrap truncate" title="Statement ${escapeHtml(range)}">${escapeHtml(range)}</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-[11px]">
+            <thead class="bg-slate-50 text-[10px] font-semibold text-slate-500 uppercase tracking-wide border-b border-slate-200">
+              <tr>
+                <th class="px-2 py-1.5 whitespace-nowrap">Transaction</th>
+                <th class="px-2 py-1.5 text-right whitespace-nowrap">Date</th>
+                <th class="px-2 py-1.5 whitespace-nowrap">Details</th>
+                <th class="px-2 py-1.5 text-right whitespace-nowrap">Invested</th>
+                <th class="px-2 py-1.5 text-right whitespace-nowrap">Current</th>
+                <th class="px-2 py-1.5 text-right whitespace-nowrap">P&amp;L</th>
+                <th class="px-2 py-1.5 text-right whitespace-nowrap">Actions</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              <tr class="bg-indigo-50/40 font-semibold text-slate-800">
+                <td class="px-2 py-1.5 whitespace-nowrap">${escapeHtml(label)} — ${escapeHtml(ownerText)}</td>
+                <td class="px-2 py-1.5 text-right tabular-nums whitespace-nowrap">${escapeHtml(range)}</td>
+                <td class="px-2 py-1.5 text-slate-500 whitespace-nowrap">Account holding</td>
+                ${numCell(formatINR(invested), 'font-semibold text-slate-900')}
+                ${numCell(formatINR(current), 'font-semibold text-slate-900')}
+                ${numCell(`${pos ? '+' : '-'}${formatINR(Math.abs(gain))} <span class="text-[10px] font-normal">(${pos ? '+' : '-'}${Math.abs(pct).toFixed(1)}%)</span>`, `font-semibold ${pos ? 'text-emerald-600' : 'text-rose-600'}`)}
+                <td class="px-2 py-1.5"></td>
+              </tr>
+              ${txnRows || `<tr><td colspan="7" class="px-2 py-3 text-center text-[11px] text-slate-400">No transactions yet — add the first one below.</td></tr>`}
+            </tbody>
+            <tfoot class="bg-slate-50 border-t border-slate-200">
+              <tr>
+                <td colspan="7" class="px-2 py-2 text-right">
+                  <button type="button" data-action="add-investment" data-phase="${phaseAttr}" data-category="${catAttr}" data-invtype="Buy"${ownerPreset ? ` data-owner="${escapeHtml(ownerPreset)}"` : ''} data-asset="${escapeHtml(label)}" data-platform="${escapeHtml(acctNo ? `SBI PPF • A/c ${acctNo}` : 'SBI PPF')}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 border border-indigo-200 transition">
+                    <span aria-hidden="true">+</span><span>Add transaction</span>
+                  </button>
+                  <span class="ml-2 text-[10px] text-slate-400">Deposits: enter amount in both Invested &amp; Current • Interest credits: Invested 0, Current = interest, Type = Interest</span>
+                </td>
               </tr>
             </tfoot>
           </table>
@@ -4268,7 +4385,7 @@ function renderInvestmentsTab() {
 
     html += `
       <tr class="bg-slate-50/70">
-        <td colspan="10" class="px-2 pb-3 pt-1">
+        <td colspan="10" class="px-2 pb-3 pt-1" style="padding-left:${8 + indent * 16}px">
           ${renderLoanFundedPanel({ loanId, loanComponent })}
         </td>
       </tr>`;
@@ -4315,7 +4432,7 @@ function renderInvestmentsTab() {
     });
     html += `
       <tr class="bg-slate-50/70">
-        <td colspan="10" class="px-2 pb-3 pt-1">${panel}</td>
+        <td colspan="10" class="px-2 pb-3 pt-1" style="padding-left:${8 + indent * 16}px">${panel}</td>
       </tr>`;
     return html;
   };
@@ -4337,20 +4454,22 @@ function renderInvestmentsTab() {
     return { invested, current, gain, pct, ownerText, latestDate, latest };
   };
 
-  const renderAssetGroupRow = ({ kind, phase, category = '', rows, title, key, expanded, indent = 0, subtitle }) => {
+  const renderAssetGroupRow = ({ kind, phase, category = '', rows, title, key, expanded, indent = 0, subtitle, expandLabel, rowTypeLabel, ownerLabel, addOwner = '' }) => {
     const agg = aggregateAssetRows(rows);
     const phaseTint = kind === 'phase'
       ? (phase === 'Pre-Marriage' ? 'bg-amber-50/30' : phase === 'Real Estate' ? 'bg-teal-50/30' : 'bg-sky-50/30')
       : '';
     const expandedTint = kind === 'phase'
       ? (phase === 'Pre-Marriage' ? 'bg-amber-50/60' : phase === 'Real Estate' ? 'bg-teal-50/60' : 'bg-sky-50/60')
-      : 'bg-indigo-50/30';
+      : (kind === 'owner' ? 'bg-slate-100/70' : 'bg-indigo-50/30');
     const rowClass = expanded ? expandedTint : phaseTint;
     const categoryCell = kind === 'phase' ? 'All' : category;
-    const typeLabel = kind === 'phase' ? (phase === 'Real Estate' ? 'Asset Class' : 'Phase') : 'Category';
+    const typeLabel = rowTypeLabel || (kind === 'phase' ? (phase === 'Real Estate' ? 'Asset Class' : 'Phase') : 'Category');
     // Pre/Post-Marriage groups mix Dheeraj & Lasya holdings, so a single owner
-    // label would mislead — leave it blank. Real Estate rows keep the owner.
-    const ownerDisplay = phase === 'Real Estate' ? agg.ownerText : '—';
+    // label would mislead — leave it blank. Real Estate rows keep the owner;
+    // owner nodes show their own name.
+    const ownerDisplay = ownerLabel !== undefined ? ownerLabel : (phase === 'Real Estate' ? agg.ownerText : '—');
+    const resolvedExpandLabel = expandLabel || (kind === 'phase' ? `${phase} assets` : `${assetCategoryLabel(category)} holdings`);
     return `
       <tr class="hover:bg-slate-50/80 transition ${rowClass}">
         ${invDateCell(agg.latestDate)}
@@ -4358,7 +4477,7 @@ function renderInvestmentsTab() {
           title,
           expandKey: key,
           expanded,
-          expandLabel: kind === 'phase' ? `${phase} assets` : `${assetCategoryLabel(category)} holdings`,
+          expandLabel: resolvedExpandLabel,
           subtitleHtml: invSubText(subtitle),
           indent
         })}
@@ -4369,7 +4488,7 @@ function renderInvestmentsTab() {
         ${invAmountCell(agg.current, true)}
         ${invGainCell(agg.gain, agg.pct)}
         ${invUpdatedCell(agg.latest || {})}
-        <td class="px-2 py-2 text-right whitespace-nowrap">${invAddButton(phase, kind === 'category' ? category : '')}</td>
+        <td class="px-2 py-2 text-right whitespace-nowrap">${invAddButton(phase, kind === 'category' || kind === 'owner' ? category : '', addOwner)}</td>
       </tr>`;
   };
 
@@ -4392,6 +4511,15 @@ function renderInvestmentsTab() {
     return renderStandardRow(r, { indent });
   }).join('');
 
+  // Post-Marriage categories always expose Dheeraj & Lasya owner nodes; any
+  // additional owners found in the rows are appended in alphabetical order.
+  const ownerNodesFor = (rows) => {
+    const present = new Set(rows.map(rowOwnerName));
+    const list = [...ASSET_OWNER_ORDER];
+    [...present].filter(o => !ASSET_OWNER_ORDER.includes(o)).sort().forEach(o => list.push(o));
+    return list;
+  };
+
   const bodyHtml = [];
   const phasesToRender = fPhase ? [fPhase] : ASSET_PHASES;
   for (const phase of phasesToRender) {
@@ -4409,9 +4537,10 @@ function renderInvestmentsTab() {
 
     const phaseKey = phaseExpandKey(phase);
     const phaseExpanded = state.expandedPortfolios.has(phaseKey);
+    const phaseHoldings = displayHoldingCount(phaseRows);
     const subtitle = isRealEstateBucket
       ? `${phaseRows.length} asset${phaseRows.length === 1 ? '' : 's'}`
-      : `${phaseRows.length} holding${phaseRows.length === 1 ? '' : 's'} • ${cats.length} categor${cats.length === 1 ? 'y' : 'ies'}`;
+      : `${phaseHoldings} holding${phaseHoldings === 1 ? '' : 's'} • ${cats.length} categor${cats.length === 1 ? 'y' : 'ies'}`;
     bodyHtml.push(renderAssetGroupRow({
       kind: 'phase',
       phase,
@@ -4451,15 +4580,67 @@ function renderInvestmentsTab() {
         expanded: catExpanded,
         indent: 1,
         subtitle: catRows.length
-          ? `${catRows.length} holding${catRows.length === 1 ? '' : 's'}`
-          : 'No holdings yet'
+          ? (TXN_LEDGER_CATEGORIES.has(category)
+            ? `1 account • ${catRows.length} transaction${catRows.length === 1 ? '' : 's'}`
+            : `${catRows.length} holding${catRows.length === 1 ? '' : 's'}`)
+          : (TXN_LEDGER_CATEGORIES.has(category) ? 'No transactions yet' : 'No holdings yet')
       }));
 
       if (!catExpanded) continue;
+      if (phase === 'Post-Marriage') {
+        // Post-Marriage splits every category into Dheeraj / Lasya owner nodes;
+        // expanding an owner reveals just that owner's holdings or transactions.
+        for (const owner of ownerNodesFor(catRows)) {
+          const ownerRows = catRows.filter(r => rowOwnerName(r) === owner);
+          const oKey = ownerExpandKey(phase, category, owner);
+          const oExpanded = state.expandedPortfolios.has(oKey);
+          const oCount = ownerRows.length;
+          const oSubtitle = TXN_LEDGER_CATEGORIES.has(category)
+            ? (oCount ? `1 account • ${oCount} transaction${oCount === 1 ? '' : 's'}` : 'No transactions')
+            : (oCount ? `${oCount} holding${oCount === 1 ? '' : 's'}` : 'No holdings');
+          bodyHtml.push(renderAssetGroupRow({
+            kind: 'owner',
+            phase,
+            category,
+            rows: ownerRows,
+            title: owner,
+            key: oKey,
+            expanded: oExpanded,
+            indent: 2,
+            subtitle: oSubtitle,
+            expandLabel: `${owner} — ${assetCategoryLabel(category)}`,
+            rowTypeLabel: 'Owner',
+            ownerLabel: owner,
+            addOwner: owner === 'Unassigned' ? '' : owner
+          }));
+          if (!oExpanded) continue;
+          if (isPortfolioRow({ category })) {
+            bodyHtml.push(`
+              <tr class="bg-slate-50/70">
+                <td colspan="10" class="px-2 pb-3 pt-1" style="padding-left:40px">${renderPortfolioDetailPanel(ownerRows, category, phase)}</td>
+              </tr>`);
+          } else if (TXN_LEDGER_CATEGORIES.has(category)) {
+            bodyHtml.push(`
+              <tr class="bg-slate-50/70">
+                <td colspan="10" class="px-2 pb-3 pt-1" style="padding-left:40px">${renderTxnLedgerPanel(ownerRows, phase, category, owner)}</td>
+              </tr>`);
+          } else if (!ownerRows.length) {
+            bodyHtml.push(`<tr><td colspan="10" class="px-4 py-3 text-center text-[11px] text-slate-400" style="padding-left:56px">No ${escapeHtml(assetCategoryLabel(category))} holdings for ${escapeHtml(owner)} yet.</td></tr>`);
+          } else {
+            bodyHtml.push(renderHoldingRows(ownerRows, 3));
+          }
+        }
+        continue;
+      }
       if (isPortfolioRow({ category })) {
         bodyHtml.push(`
           <tr class="bg-slate-50/70">
-            <td colspan="10" class="px-2 pb-3 pt-1">${renderPortfolioDetailPanel(catRows, category, phase)}</td>
+            <td colspan="10" class="px-2 pb-3 pt-1" style="padding-left:24px">${renderPortfolioDetailPanel(catRows, category, phase)}</td>
+          </tr>`);
+      } else if (TXN_LEDGER_CATEGORIES.has(category)) {
+        bodyHtml.push(`
+          <tr class="bg-slate-50/70">
+            <td colspan="10" class="px-2 pb-3 pt-1" style="padding-left:24px">${renderTxnLedgerPanel(catRows, phase, category)}</td>
           </tr>`);
       } else if (!catRows.length) {
         bodyHtml.push(`<tr><td colspan="10" class="px-4 py-3 text-center text-[11px] text-slate-400">No ${escapeHtml(assetCategoryLabel(category))} holdings yet — use + Add above to create one.</td></tr>`);
@@ -5767,7 +5948,7 @@ function cancelInvestmentEdit() {
   });
 }
 
-function startInvestmentAdd({ phase = 'Post-Marriage', category = '' } = {}) {
+function startInvestmentAdd({ phase = 'Post-Marriage', category = '', invType = '', asset = '', platform = '', owner = '' } = {}) {
   const form = $('form-investment');
   if (!form) return;
   if (state.editingLoanId) cancelLoanEdit();
@@ -5779,7 +5960,7 @@ function startInvestmentAdd({ phase = 'Post-Marriage', category = '' } = {}) {
   const categoryEl = $('inv-category');
   const ownerEl = $('inv-owner');
   const typeEl = $('inv-type');
-  const keepOwner = ownerEl && ownerEl.value ? ownerEl.value : '';
+  const presetOwner = owner || (ownerEl && ownerEl.value ? ownerEl.value : '');
   const currentCategory = categoryEl && categoryEl.value ? categoryEl.value : STOCK_PORTFOLIO_CATEGORY;
 
   form.reset();
@@ -5793,16 +5974,21 @@ function startInvestmentAdd({ phase = 'Post-Marriage', category = '' } = {}) {
     categoryEl.value = chosenCategory;
   }
   $('inv-date').value = localDateStr();
-  if (ownerEl && keepOwner && [...ownerEl.options].some(o => o.value === keepOwner)) ownerEl.value = keepOwner;
+  if (ownerEl && presetOwner) {
+    if (owner && ![...ownerEl.options].some(o => o.value === owner)) ensureSelectOption(ownerEl, owner);
+    if ([...ownerEl.options].some(o => o.value === presetOwner)) ownerEl.value = presetOwner;
+  }
   if (typeEl) {
-    const preferredType = chosenPhase === 'Real Estate'
+    const preferredType = invType || (chosenPhase === 'Real Estate'
       ? 'Buy'
       : (chosenPhase === 'Pre-Marriage' || category === 'PPF' || category === 'EPF'
         ? 'Existing Holding'
-        : 'SIP');
+        : 'SIP'));
     ensureSelectOption(typeEl, preferredType);
     typeEl.value = preferredType;
   }
+  if (asset) { const el = $('inv-asset'); if (el) el.value = asset; }
+  if (platform) { const el = $('inv-platform'); if (el) el.value = platform; }
   setFormEditState({
     form, editing: false, titleId: 'inv-form-title', submitId: 'inv-submit-btn', cancelId: 'inv-cancel-edit',
     editTitle: 'Edit Asset Holding', addTitle: 'Log Asset / Holding', editLabel: 'Save Changes', addLabel: '+ Add Asset'
@@ -6358,7 +6544,7 @@ function bindEvents() {
     } else if (action === 'toggle-portfolio') {
       togglePortfolio(actionEl.dataset.key);
     } else if (action === 'add-investment') {
-      startInvestmentAdd({ phase: actionEl.dataset.phase, category: actionEl.dataset.category || '' });
+      startInvestmentAdd({ phase: actionEl.dataset.phase, category: actionEl.dataset.category || '', invType: actionEl.dataset.invtype || '', asset: actionEl.dataset.asset || '', platform: actionEl.dataset.platform || '', owner: actionEl.dataset.owner || '' });
     } else if (action === 'toggle-loan') {
       toggleLoanExpand(actionEl.dataset.id);
     } else if (action === 'toggle-loan-fy') {

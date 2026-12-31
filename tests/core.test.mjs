@@ -388,8 +388,8 @@ test('data/wealth-tracker.xlsx has encrypted data cells, plaintext logs, and car
   assert.ok(parsed.presentSheets.includes('Audit Log'));
   assert.ok(parsed.presentSheets.includes('Access Log'));
   const work = parsedToWork(parsed);
-  assert.equal(work.investments.filter(r => investmentPhase(r) === 'Pre-Marriage').length, 87);
-  assert.equal(work.investments.filter(r => investmentPhase(r) === 'Post-Marriage').length, 88);
+  assert.equal(work.investments.filter(r => investmentPhase(r) === 'Pre-Marriage').length, 171);
+  assert.equal(work.investments.filter(r => investmentPhase(r) === 'Post-Marriage').length, 172);
   assert.equal(work.investments.filter(r => investmentPhase(r) === 'Real Estate').length, 1);
   assert.equal(work.liabilities.length, 0);
   const houseLoan = work.loans.find(l => l.id === 'loan_lic_home_loan');

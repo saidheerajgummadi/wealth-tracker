@@ -199,7 +199,7 @@ export const DEFAULT_LIABILITY_SEED = {
 // --- Fixed option lists (ported from the original forms) ---------------------
 export const EXPENSE_PAYMENT_MODES = ['UPI', 'Credit Card', 'Debit Card', 'Net Banking', 'Cash', 'Auto-Debit / ECS'];
 export const LOAN_PAYMENT_MODES = ['Auto-Debit / ECS', 'UPI', 'Net Banking', 'Cheque', 'Cash', 'Credit Card', 'Other'];
-export const INVESTMENT_TYPES = ['SIP', 'Buy', 'Sell', 'Dividend Reinvest', 'Existing Holding'];
+export const INVESTMENT_TYPES = ['SIP', 'Buy', 'Sell', 'Dividend Reinvest', 'Interest', 'Existing Holding'];
 export const INVESTMENT_PHASES = ['Post-Marriage', 'Pre-Marriage'];
 export const LIABILITY_TYPES = ['Debt', 'Home Loan', 'Personal Loan', 'Car Loan', 'Education Loan', 'Credit Card', 'Business Loan', 'Other'];
 
