@@ -438,6 +438,36 @@ export function formatSavingsSpec(items = []) {
   return segs.length ? `SaveSpec:${segs.join('|')}` : '';
 }
 
+// Goal savings nodes — one segment per monthly contribution:
+// "GoalSpec:2026-01~5000~Savings / Current Account~note|2026-02~5000~Fixed Deposit (FD)".
+// date is YYYY-MM (may be empty for undated/legacy rows); vehicle is a
+// savingsVehicles entry ('Savings / Current Account' = cash kept aside).
+export function parseGoalSpec(raw) {
+  const m = /GoalSpec:([^\n]+)/i.exec(String(raw || ''));
+  if (!m) return [];
+  return m[1].split('|').map(s => s.trim()).filter(Boolean).map(seg => {
+    const parts = seg.split('~');
+    const date = String(parts[0] || '').trim();
+    const amount = Number(String(parts[1] || '').replace(/[₹,\s]/g, '')) || 0;
+    const vehicle = String(parts[2] || '').replace(/[~|•]/g, '').trim();
+    const note = parts.slice(3).join('~').replace(/[~|•]/g, ' ').replace(/\s+/g, ' ').trim();
+    return { date, amount, vehicle, note };
+  }).filter(it => it.amount > 0 || it.vehicle);
+}
+
+export function formatGoalSpec(items = []) {
+  const segs = (Array.isArray(items) ? items : [])
+    .map(it => ({
+      date: String((it && it.date) || '').trim(),
+      amount: Number((it && it.amount) || 0) || 0,
+      vehicle: String((it && it.vehicle) || '').replace(/[~|•]/g, '').trim(),
+      note: String((it && it.note) || '').replace(/[~|•]/g, ' ').replace(/\s+/g, ' ').trim()
+    }))
+    .filter(it => it.amount > 0 && it.vehicle)
+    .map(it => `${it.date}~${it.amount}~${it.vehicle}${it.note ? `~${it.note}` : ''}`);
+  return segs.length ? `GoalSpec:${segs.join('|')}` : '';
+}
+
 // ---------- FIRE / retirement planning ---------------------------------------
 // Monthly-compounding SIP solver: returns the initial monthly SIP (growing once
 // a year at `growth`) needed to reach `target` in `years` years at `annualReturn`.

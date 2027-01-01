@@ -38,7 +38,7 @@ import {
   portfolioCategoryLabel, loanDirectionLabel, loanForPayment,
   computeLoanTotals, computeLiabilityTotals, computeLiabilityFyTotals, groupSum, computeOverview, round2,
   paymentBelongsToLoan, paymentBelongsToLiability, STOCK_PORTFOLIO_CATEGORY,
-  parseSavingsSpec, formatSavingsSpec, computeFirePlan, requiredMonthlySip, formatINRCr,
+  parseSavingsSpec, parseGoalSpec, formatGoalSpec, computeFirePlan, requiredMonthlySip, formatINRCr,
   simulateCorpusIq, simulateCorpusIqPlan, solveCorpusIqSip, solveCorpusIqPlanSip, corpusIqMfCagr, DEFAULT_CORPUSIQ_MF_CATEGORIES,
   CORPUSIQ_ALLOCATION_PRESETS, corpusIqMfPresetCategories, corpusIqRiskTierForHorizon
 } from './utils.js';
@@ -274,6 +274,7 @@ const state = {
   editingLiabilityId: null,
   editingInvestmentId: null,
   editingPlanId: null,
+  editingPlanNode: null,
   editingLoanPaymentId: null,
   syncError: '',
   missingWorkbook: false,
@@ -2582,47 +2583,241 @@ function renderMarriageTab() {
 }
 
 // ---------- TAB: FUTURE EXPENSE PLANS ---------------------------------------------
-function planSavingsRowHtml(vehicle = '', amount = '') {
+// Each plan is a goal node (name, budget, target date). Monthly savings are
+// tracked as child nodes inside the plan's `savings` GoalSpec — every node is
+// one contribution: a month, an amount, and where it went (cash kept aside via
+// 'Savings / Current Account', or an invested vehicle like FD / RD / MF).
+const GOAL_CASH_VEHICLE = 'Savings / Current Account';
+const planExpandKey = (id) => `plangoal::${id}`;
+
+// Nodes shown for a plan: dated GoalSpec entries when present, otherwise legacy
+// SaveSpec items mapped to undated nodes plus any untracked remainder of `saved`.
+function planNodesSeed(plan) {
+  const goal = parseGoalSpec(plan && plan.savings);
+  if (goal.length) return goal;
+  const nodes = parseSavingsSpec(plan && plan.savings)
+    .map(it => ({ date: '', amount: Number(it.amount) || 0, vehicle: it.vehicle, note: '' }));
+  const specTotal = nodes.reduce((s, n) => s + n.amount, 0);
+  const saved = Number(plan && plan.saved) || 0;
+  const remainder = saved - specTotal;
+  if (remainder > 0.009) nodes.push({ date: '', amount: remainder, vehicle: GOAL_CASH_VEHICLE, note: 'Prior savings' });
+  return nodes;
+}
+
+// Effective saved total: dated nodes win; legacy plans keep their manual `saved`.
+function planSavedTotal(plan) {
+  const goal = parseGoalSpec(plan && plan.savings);
+  if (goal.length) return goal.reduce((s, n) => s + (Number(n.amount) || 0), 0);
+  return Number(plan && plan.saved) || 0;
+}
+
+function planGoalCommit(plan, nodes) {
+  const cleaned = (Array.isArray(nodes) ? nodes : [])
+    .map(n => ({
+      date: String(n.date || '').trim(),
+      amount: Number(n.amount) || 0,
+      vehicle: String(n.vehicle || '').trim(),
+      note: String(n.note || '').trim()
+    }))
+    .filter(n => n.amount > 0 && n.vehicle);
+  const saved = cleaned.reduce((s, n) => s + n.amount, 0);
+  const entry = {
+    id: plan.id,
+    name: plan.name,
+    owner: plan.owner,
+    budget: Number(plan.budget) || 0,
+    saved,
+    targetDate: plan.targetDate || '',
+    savings: formatGoalSpec(cleaned),
+    notes: plan.notes || ''
+  };
+  return commitOp(createOp('update', { ledger: 'futurePlans', targetId: plan.id, entry }), 'Goal savings updated');
+}
+
+const goalVehicleBadge = (vehicle) => {
+  const v = String(vehicle || '');
+  const isCash = !v || v === GOAL_CASH_VEHICLE || /cash|savings|current/i.test(v);
+  return isCash
+    ? '<span class="inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium bg-sky-50 text-sky-700 border border-sky-100">Cash kept aside</span>'
+    : `<span class="inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium bg-violet-50 text-violet-700 border border-violet-100">Invested • ${escapeHtml(v)}</span>`;
+};
+
+function planVehicleOptions(selected = '') {
   const vehicles = state.lists.savingsVehicles || [];
   const opts = vehicles.map(v =>
-    `<option value="${escapeHtml(v)}"${v === vehicle ? ' selected' : ''}>${escapeHtml(v)}</option>`
+    `<option value="${escapeHtml(v)}"${v === selected ? ' selected' : ''}>${escapeHtml(v)}</option>`
   ).join('');
-  const extra = vehicle && !vehicles.includes(vehicle)
-    ? `<option value="${escapeHtml(vehicle)}" selected>${escapeHtml(vehicle)}</option>` : '';
+  const extra = selected && !vehicles.includes(selected)
+    ? `<option value="${escapeHtml(selected)}" selected>${escapeHtml(selected)}</option>` : '';
+  return `${extra}${opts}`;
+}
+
+function renderPlanGoalPanel(plan) {
+  const budget = Number(plan.budget) || 0;
+  const saved = planSavedTotal(plan);
+  const remaining = Math.max(0, budget - saved);
+  const over = saved - budget;
+  const pct = budget > 0 ? Math.min(100, (saved / budget) * 100) : (saved > 0 ? 100 : 0);
+  const target = plan.targetDate || '';
+  let monthsLeft = null;
+  if (target) {
+    const [ty, tm] = target.split('-').map(Number);
+    const now = new Date();
+    monthsLeft = Math.max(0, (ty - now.getFullYear()) * 12 + (tm - (now.getMonth() + 1)));
+  }
+  const monthlyNeeded = monthsLeft != null && monthsLeft > 0 ? remaining / monthsLeft : remaining;
+  const nodes = planNodesSeed(plan);
+  const nodeTotal = nodes.reduce((s, n) => s + (Number(n.amount) || 0), 0);
+  const editing = state.editingPlanNode && state.editingPlanNode.planId === plan.id ? state.editingPlanNode.index : -1;
+  const pid = escapeHtml(plan.id);
+
+  const nodeRows = nodes.length ? nodes.map((n, i) => {
+    const isEditing = i === editing;
+    if (isEditing) {
+      return `
+        <tr class="bg-violet-50/50">
+          <td class="px-2 py-1.5"><input type="month" data-f="date" value="${escapeHtml(n.date || '')}" class="w-32 rounded border border-slate-300 px-1.5 py-1 text-[11px] outline-none focus:ring-1 focus:ring-violet-400" /></td>
+          <td class="px-2 py-1.5"><input type="number" min="0" step="0.01" data-f="amount" value="${n.amount || ''}" class="w-28 rounded border border-slate-300 px-1.5 py-1 text-[11px] tabular-nums text-right outline-none focus:ring-1 focus:ring-violet-400" /></td>
+          <td class="px-2 py-1.5"><select data-f="vehicle" class="rounded border border-slate-300 px-1.5 py-1 text-[11px] bg-white outline-none">${planVehicleOptions(n.vehicle)}</select></td>
+          <td class="px-2 py-1.5"><input type="text" data-f="note" value="${escapeHtml(n.note || '')}" placeholder="Note" class="w-full min-w-[100px] rounded border border-slate-300 px-1.5 py-1 text-[11px] outline-none focus:ring-1 focus:ring-violet-400" /></td>
+          <td class="px-2 py-1.5 text-right whitespace-nowrap">
+            <button type="button" data-action="plan-node-save" data-plan="${pid}" data-index="${i}" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-violet-600 text-white hover:bg-violet-700">Save</button>
+            <button type="button" data-action="plan-node-cancel" class="px-2 py-0.5 rounded-md text-[11px] font-semibold text-slate-500 hover:bg-slate-100">Cancel</button>
+          </td>
+        </tr>`;
+    }
+    return `
+      <tr class="hover:bg-slate-50/70 transition">
+        <td class="px-2 py-1.5 text-[11px] text-slate-600 whitespace-nowrap">${n.date ? escapeHtml(formatMonthLabel(n.date)) : '<span class="text-slate-400">Undated</span>'}</td>
+        <td class="px-2 py-1.5 text-right tabular-nums text-[11px] font-semibold text-slate-900 whitespace-nowrap">${formatINR(n.amount)}</td>
+        <td class="px-2 py-1.5 whitespace-nowrap">${goalVehicleBadge(n.vehicle)}</td>
+        <td class="px-2 py-1.5 text-[11px] text-slate-500">${escapeHtml(n.note || '—')}</td>
+        <td class="px-2 py-1.5 text-right whitespace-nowrap">
+          <button type="button" data-action="plan-node-edit" data-plan="${pid}" data-index="${i}" title="Edit saving" class="inline-flex items-center justify-center w-6 h-6 rounded-md text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
+          </button>
+          <button type="button" data-action="plan-node-delete" data-plan="${pid}" data-index="${i}" title="Delete saving" class="inline-flex items-center justify-center w-6 h-6 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+          </button>
+        </td>
+      </tr>`;
+  }).join('') : `<tr><td colspan="5" class="px-2 py-3 text-center text-[11px] text-slate-400">No savings recorded yet — add the first monthly contribution below.</td></tr>`;
+
   return `
-    <div class="plan-save-row flex items-center gap-2">
-      <select class="plan-save-vehicle flex-1 min-w-0 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white focus:ring-2 focus:ring-violet-500 focus:border-violet-500 outline-none">${extra}${opts}</select>
-      <input type="number" class="plan-save-amount w-28 sm:w-36 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs tabular-nums focus:ring-2 focus:ring-violet-500 focus:border-violet-500 outline-none" min="0" step="0.01" placeholder="Amount ₹" value="${amount || ''}" aria-label="Amount saved in this vehicle" />
-      <button type="button" data-action="plan-save-remove" title="Remove vehicle" aria-label="Remove vehicle" class="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition shrink-0">
-        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-      </button>
+    <div class="rounded-lg border border-slate-200 bg-white overflow-hidden shadow-sm">
+      <div class="px-2.5 py-1.5 bg-violet-50/60 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+        <span class="font-semibold text-slate-700 whitespace-nowrap">${escapeHtml(plan.name || 'Goal')} — savings nodes</span>
+        <span class="whitespace-nowrap">
+          Budget ${formatINR(budget)} • Saved ${formatINR(saved)} •
+          <span class="font-semibold ${remaining > 0 ? 'text-amber-600' : 'text-emerald-600'}">${remaining > 0 ? `Yet to save ${formatINR(remaining)}` : (over > 0.009 ? `Over by ${formatINR(over)}` : 'Fully funded')}</span>
+          ${target ? ` • Target ${escapeHtml(formatMonthLabel(target))}` : ''}
+          ${monthlyNeeded > 0 && remaining > 0 ? ` • ~${formatINR(Math.ceil(monthlyNeeded))}/mo needed` : ''}
+        </span>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-[11px]">
+          <thead class="bg-slate-50 text-[10px] font-semibold text-slate-500 uppercase tracking-wide border-b border-slate-200">
+            <tr>
+              <th class="px-2 py-1.5 whitespace-nowrap">Month</th>
+              <th class="px-2 py-1.5 text-right whitespace-nowrap">Amount</th>
+              <th class="px-2 py-1.5 whitespace-nowrap">Where</th>
+              <th class="px-2 py-1.5 whitespace-nowrap">Note</th>
+              <th class="px-2 py-1.5 text-right whitespace-nowrap">Actions</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">${nodeRows}</tbody>
+          <tfoot class="bg-slate-50 border-t border-slate-200">
+            <tr>
+              <td colspan="5" class="px-2 py-2">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-[10px] font-semibold text-slate-500 uppercase tracking-wide mr-1">Add monthly saving</span>
+                  <input type="month" data-add="date" class="rounded border border-slate-300 px-1.5 py-1 text-[11px] outline-none focus:ring-1 focus:ring-violet-400" />
+                  <input type="number" min="0" step="0.01" data-add="amount" placeholder="Amount ₹" class="w-28 rounded border border-slate-300 px-1.5 py-1 text-[11px] tabular-nums text-right outline-none focus:ring-1 focus:ring-violet-400" />
+                  <select data-add="vehicle" class="rounded border border-slate-300 px-1.5 py-1 text-[11px] bg-white outline-none">${planVehicleOptions(GOAL_CASH_VEHICLE)}</select>
+                  <input type="text" data-add="note" placeholder="Note (optional)" class="w-36 rounded border border-slate-300 px-1.5 py-1 text-[11px] outline-none focus:ring-1 focus:ring-violet-400" />
+                  <button type="button" data-action="plan-node-add" data-plan="${pid}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-violet-600 hover:text-violet-800 hover:bg-violet-50 border border-violet-200 transition">
+                    <span aria-hidden="true">+</span><span>Add</span>
+                  </button>
+                  <span class="text-[10px] text-slate-400">Default vehicle “${escapeHtml(GOAL_CASH_VEHICLE)}” = cash kept aside.</span>
+                </div>
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      <div class="px-2.5 py-1.5 bg-slate-50 border-t border-slate-200 text-[10px] text-slate-400 tabular-nums">
+        ${nodes.length} node${nodes.length === 1 ? '' : 's'} • ${formatINR(nodeTotal)} itemised${nodeTotal !== saved ? ` • plan saved total ${formatINR(saved)}` : ''}
+      </div>
     </div>`;
 }
 
-function addPlanSaveRow(vehicle = '', amount = '') {
-  const host = $('plan-savings-rows');
-  if (!host) return;
-  host.insertAdjacentHTML('beforeend', planSavingsRowHtml(vehicle, amount));
+function planById(id) { return (state.futurePlans || []).find(r => r.id === id) || null; }
+
+function readPlanNodeDraft(row) {
+  const val = (f) => { const el = row && row.querySelector(`[data-f="${f}"]`); return el ? el.value : ''; };
+  return { date: val('date'), amount: Number(val('amount')) || 0, vehicle: val('vehicle'), note: val('note') };
 }
 
-function collectPlanSavings() {
-  const rows = document.querySelectorAll('#plan-savings-rows .plan-save-row');
-  const items = [];
-  rows.forEach(row => {
-    const vehicle = (row.querySelector('.plan-save-vehicle') || {}).value || '';
-    const amount = Number((row.querySelector('.plan-save-amount') || {}).value) || 0;
-    if (vehicle.trim() || amount > 0) items.push({ vehicle: vehicle.trim(), amount });
-  });
-  return items;
+function addPlanNode(planId, actionEl) {
+  const plan = planById(planId);
+  if (!plan) return;
+  const panel = actionEl && actionEl.closest('td');
+  const row = panel && panel.parentElement;
+  const draft = { date: '', amount: 0, vehicle: GOAL_CASH_VEHICLE, note: '' };
+  if (row) {
+    const g = (f) => { const el = row.querySelector(`[data-add="${f}"]`); return el ? el.value : ''; };
+    draft.date = g('date');
+    draft.amount = Number(g('amount')) || 0;
+    draft.vehicle = g('vehicle') || GOAL_CASH_VEHICLE;
+    draft.note = g('note');
+  }
+  if (!(draft.amount > 0)) { showToast('Enter an amount for the monthly saving.', 'warning'); return; }
+  const nodes = planNodesSeed(plan);
+  nodes.push(draft);
+  const res = planGoalCommit(plan, nodes);
+  if (res && res.applied) { state.editingPlanNode = null; renderFuturePlansTab(); }
+}
+
+function savePlanNodeEdit(planId, index, actionEl) {
+  const plan = planById(planId);
+  if (!plan) return;
+  const tr = actionEl && actionEl.closest('tr');
+  const draft = tr ? readPlanNodeDraft(tr) : null;
+  if (!draft || !(draft.amount > 0)) { showToast('Enter a valid amount for the saving.', 'warning'); return; }
+  const nodes = planNodesSeed(plan);
+  if (index < 0 || index >= nodes.length) return;
+  nodes[index] = draft;
+  const res = planGoalCommit(plan, nodes);
+  if (res && res.applied) { state.editingPlanNode = null; renderFuturePlansTab(); }
+}
+
+function requestDeletePlanNode(planId, index) {
+  const plan = planById(planId);
+  const nodes = plan ? planNodesSeed(plan) : [];
+  const node = nodes[index];
+  if (!plan || !node) return;
+  state.pendingDelete = { kind: 'planNode', planId, index, plan, node };
+  const textEl = $('delete-modal-text');
+  const noteEl = $('delete-modal-note');
+  if (textEl) textEl.textContent = `This will remove the ${node.date ? formatMonthLabel(node.date) + ' ' : ''}saving of ${formatINR(node.amount)} (${node.vehicle || 'vehicle'}) from "${plan.name || 'Goal'}".`;
+  if (noteEl) noteEl.textContent = state.connected
+    ? 'This update will be committed to the Excel workbook on GitHub and recorded in the Audit Log.'
+    : state.localDiskSync
+      ? 'This update will be saved directly to data/wealth-tracker.xlsx and recorded in the Audit Log.'
+      : 'Saving in this browser — data/wealth-tracker.xlsx is not updated. Use Connect GitHub for automatic commits.';
+  const modal = $('delete-modal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+  modal.classList.add('flex');
+  const confirmBtn = $('btn-confirm-delete');
+  if (confirmBtn) setTimeout(() => { try { confirmBtn.focus(); } catch { /* ignore */ } }, 20);
 }
 
 function resetPlanForm() {
   const form = $('form-plan');
   if (form) form.reset();
-  const host = $('plan-savings-rows');
-  if (host) host.innerHTML = '';
-  addPlanSaveRow();
   state.editingPlanId = null;
+  state.editingPlanNode = null;
   const cancelBtn = $('plan-cancel-edit');
   if (cancelBtn) cancelBtn.classList.add('hidden');
   const submitBtn = $('plan-submit-btn');
@@ -2633,17 +2828,12 @@ function startPlanEdit(id) {
   const plan = (state.futurePlans || []).find(r => r.id === id);
   if (!plan) return;
   state.editingPlanId = id;
+  state.editingPlanNode = null;
   $('plan-name').value = plan.name || '';
   $('plan-owner').value = plan.owner || '';
   $('plan-budget').value = plan.budget || '';
-  $('plan-saved').value = plan.saved || '';
   $('plan-target').value = plan.targetDate || '';
   $('plan-notes').value = plan.notes || '';
-  const host = $('plan-savings-rows');
-  if (host) host.innerHTML = '';
-  const items = parseSavingsSpec(plan.savings);
-  if (items.length) items.forEach(it => addPlanSaveRow(it.vehicle, it.amount));
-  else addPlanSaveRow();
   const cancelBtn = $('plan-cancel-edit');
   if (cancelBtn) cancelBtn.classList.remove('hidden');
   const submitBtn = $('plan-submit-btn');
@@ -2659,11 +2849,12 @@ function cancelPlanEdit() {
 
 function renderFuturePlansTab() {
   const all = state.futurePlans || [];
+  const savedOf = (r) => planSavedTotal(r);
   const totalBudget = all.reduce((s, r) => s + (Number(r.budget) || 0), 0);
-  const totalSaved = all.reduce((s, r) => s + (Number(r.saved) || 0), 0);
+  const totalSaved = all.reduce((s, r) => s + savedOf(r), 0);
   const remaining = Math.max(0, totalBudget - totalSaved);
   const fundedPct = totalBudget > 0 ? (totalSaved / totalBudget) * 100 : 0;
-  const overFunded = all.filter(r => (Number(r.saved) || 0) > (Number(r.budget) || 0) && (Number(r.budget) || 0) > 0).length;
+  const overFunded = all.filter(r => savedOf(r) > (Number(r.budget) || 0) && (Number(r.budget) || 0) > 0).length;
 
   const kpiCard = (label, value, sub, colorClass) => `
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
@@ -2682,9 +2873,10 @@ function renderFuturePlansTab() {
   const viaMap = {};
   let specTotal = 0;
   all.forEach(r => {
-    parseSavingsSpec(r.savings).forEach(it => {
-      viaMap[it.vehicle] = (viaMap[it.vehicle] || 0) + it.amount;
-      specTotal += it.amount;
+    planNodesSeed(r).forEach(n => {
+      if (!n.vehicle) return;
+      viaMap[n.vehicle] = (viaMap[n.vehicle] || 0) + (Number(n.amount) || 0);
+      specTotal += Number(n.amount) || 0;
     });
   });
   const untracked = Math.max(0, totalSaved - specTotal);
@@ -2702,27 +2894,40 @@ function renderFuturePlansTab() {
   const filtered = all.filter(r =>
     (!fOwner || r.owner === fOwner) &&
     (!q || [r.name, r.notes, r.owner].some(v => String(v || '').toLowerCase().includes(q)) ||
-      parseSavingsSpec(r.savings).some(it => it.vehicle.toLowerCase().includes(q)))
+      planNodesSeed(r).some(n => String(n.vehicle || '').toLowerCase().includes(q) || String(n.note || '').toLowerCase().includes(q)))
   );
 
   $('plan-table-body').innerHTML = filtered.length ? filtered.map(r => {
     const budget = Number(r.budget) || 0;
-    const saved = Number(r.saved) || 0;
+    const saved = savedOf(r);
     const pct = budget > 0 ? Math.min(100, (saved / budget) * 100) : (saved > 0 ? 100 : 0);
     const remainingRow = Math.max(0, budget - saved);
-    const items = parseSavingsSpec(r.savings);
-    const savingsHtml = items.length
-      ? `<div class="flex flex-wrap gap-1">${items.map(it => `
-          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-violet-50 text-violet-700 border border-violet-100">
-            ${escapeHtml(it.vehicle)} <span class="tabular-nums text-violet-500">${formatINR(it.amount)}</span>
-          </span>`).join('')}</div>`
+    const nodes = planNodesSeed(r);
+    const nodeSum = nodes.reduce((s, n) => s + (Number(n.amount) || 0), 0);
+    const cashTotal = nodes.filter(n => !n.vehicle || n.vehicle === GOAL_CASH_VEHICLE || /cash|savings|current/i.test(n.vehicle))
+      .reduce((s, n) => s + (Number(n.amount) || 0), 0);
+    const invTotal = nodeSum - cashTotal;
+    const savingsHtml = nodes.length
+      ? `<div class="flex flex-wrap gap-1">
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-sky-50 text-sky-700 border border-sky-100">Cash ${formatINR(cashTotal)}</span>
+          ${invTotal > 0.009 ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-violet-50 text-violet-700 border border-violet-100">Invested ${formatINR(invTotal)}</span>` : ''}
+          <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">${nodes.length} node${nodes.length === 1 ? '' : 's'}</span>
+        </div>`
       : '<span class="text-xs text-slate-400">—</span>';
+    const expandKey = planExpandKey(r.id);
+    const expanded = state.expandedPortfolios.has(expandKey);
+    const chevron = `<button type="button" data-action="toggle-portfolio" data-key="${escapeHtml(expandKey)}" aria-expanded="${expanded}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${escapeHtml(r.name || 'goal')} savings" title="${expanded ? 'Collapse' : 'Expand'} savings nodes" class="inline-flex items-center justify-center w-5 h-5 rounded text-violet-600 hover:bg-violet-50 transition shrink-0"><svg class="w-3.5 h-3.5 transition-transform ${expanded ? 'rotate-90' : ''}" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" /></svg></button>`;
     const barColor = saved >= budget && budget > 0 ? 'bg-emerald-500' : 'bg-violet-500';
     return `
-      <tr class="hover:bg-slate-50 transition align-top">
+      <tr class="hover:bg-slate-50 transition align-top ${expanded ? 'bg-violet-50/30' : ''}">
         <td class="px-4 py-3">
-          <div class="font-medium text-slate-900">${escapeHtml(r.name || '—')}</div>
-          ${r.notes ? `<div class="text-xs text-slate-400 mt-0.5">${escapeHtml(r.notes)}</div>` : ''}
+          <div class="flex items-center gap-1">
+            ${chevron}
+            <div class="min-w-0">
+              <div class="font-medium text-slate-900">${escapeHtml(r.name || '—')}</div>
+              ${r.notes ? `<div class="text-xs text-slate-400 mt-0.5">${escapeHtml(r.notes)}</div>` : ''}
+            </div>
+          </div>
         </td>
         <td class="px-4 py-3 whitespace-nowrap"><span class="px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700">${escapeHtml(r.owner || '—')}</span></td>
         <td class="px-4 py-3 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">${budget > 0 ? formatINR(budget) : '—'}</td>
@@ -2734,13 +2939,14 @@ function renderFuturePlansTab() {
             </div>
             <span class="text-[11px] font-semibold text-slate-600 tabular-nums whitespace-nowrap">${pct.toFixed(0)}%</span>
           </div>
-          <div class="text-[11px] text-slate-400 mt-0.5 tabular-nums">${remainingRow > 0 ? `${formatINR(remainingRow)} left` : 'Fully funded'}</div>
+          <div class="text-[11px] text-slate-400 mt-0.5 tabular-nums">${remainingRow > 0 ? `${formatINR(remainingRow)} yet to save` : 'Fully funded'}</div>
         </td>
-        <td class="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">${r.targetDate ? escapeHtml(r.targetDate) : '—'}</td>
+        <td class="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">${r.targetDate ? escapeHtml(formatMonthLabel(r.targetDate)) : '—'}</td>
         <td class="px-4 py-3 min-w-[200px]">${savingsHtml}</td>
         ${updatedCell(r)}
         ${actionsCell('futurePlan', r.id, { editable: true })}
       </tr>
+      ${expanded ? `<tr class="bg-violet-50/20"><td colspan="9" class="px-4 pb-3 pt-1">${renderPlanGoalPanel(r)}</td></tr>` : ''}
     `;
   }).join('') : `<tr><td colspan="9" class="px-4 py-8 text-center text-xs text-slate-400">${all.length ? 'No plans match your filters.' : 'No future expense plans yet — add your first plan using the form above.'}</td></tr>`;
 }
@@ -3800,7 +4006,8 @@ function onInvestmentPhaseChange() {
 function togglePortfolio(key) {
   if (state.expandedPortfolios.has(key)) state.expandedPortfolios.delete(key);
   else state.expandedPortfolios.add(key);
-  renderInvestmentsTab();
+  if (String(key).startsWith('plangoal::')) renderFuturePlansTab();
+  else renderInvestmentsTab();
 }
 
 function onInvestmentSearchInput() {
@@ -4661,6 +4868,197 @@ function renderInvestmentsTab() {
     : `<tr><td colspan="10" class="px-4 py-8 text-center text-xs text-slate-400">${all.length ? 'No assets match your filters.' : 'No assets yet — add your first holding using the form above.'}</td></tr>`;
 }
 
+// ---------- WEALTH 2050 PROJECTION (static calculator) -----------------------------
+// Standalone what-if calculator — inputs live only in the DOM, nothing is saved
+// to the workbook. Monthly surplus (income − expenses) is invested pro-rata to
+// current holdings and compounded monthly at each asset class's expected return.
+const PROJ_ASSETS = [
+  { key: 'mf',     label: 'Mutual Funds',       ret: 12 },
+  { key: 'equity', label: 'Stocks / Equity',    ret: 12 },
+  { key: 'fd',     label: 'Fixed Deposits',     ret: 7 },
+  { key: 'ppf',    label: 'PPF',                ret: 7.1 },
+  { key: 'rd',     label: 'Recurring Deposits', ret: 7 },
+  { key: 'gold',   label: 'Gold',               ret: 9 },
+  { key: 'epf',    label: 'EPF',                ret: 8.15 },
+  { key: 'other',  label: 'Other',              ret: 8 },
+];
+const PROJ_TARGET_YEAR = 2050;
+
+const projCategoryKey = (category, phase) => {
+  const c = String(category || '').toLowerCase();
+  if (phase === 'Real Estate' || c.includes('real estate')) return 'other';
+  if (c.includes('mutual')) return 'mf';
+  if (c.includes('equities') || c.includes('stock')) return 'equity';
+  if (c === 'ppf') return 'ppf';
+  if (c === 'epf') return 'epf';
+  if (c.includes('gold') || c.includes('commod')) return 'gold';
+  if (c.includes('recurring') || /\brd\b/.test(c)) return 'rd';
+  if (c.includes('fixed') || /\bfd\b/.test(c) || c.includes('deposit')) return 'fd';
+  return 'other';
+};
+
+function projectionPrefillValues() {
+  const totals = new Map(PROJ_ASSETS.map(a => [a.key, 0]));
+  state.investments.forEach(r => {
+    const phase = investmentPhase(r);
+    if (phase !== 'Post-Marriage' && phase !== 'Real Estate') return;
+    const key = projCategoryKey(r.category, phase);
+    totals.set(key, (totals.get(key) || 0) + (Number(r.current) || 0));
+  });
+  return totals;
+}
+
+// Future value of `value` plus `sip` paid monthly for `months` at annual `ret`%.
+function projFVAt(value, ret, sip, months) {
+  const i = (Number(ret) || 0) / 100 / 12;
+  if (Math.abs(i) < 1e-9) return value + sip * months;
+  const g = Math.pow(1 + i, months);
+  return value * g + (sip > 0 ? sip * (g - 1) / i : 0);
+}
+
+function recalcProjection() {
+  const incomeEl = $('proj-income');
+  const expenseEl = $('proj-expense');
+  const income = Number(incomeEl && incomeEl.value) || 0;
+  const expense = Number(expenseEl && expenseEl.value) || 0;
+  const surplus = Math.max(0, income - expense);
+  const surplusEl = $('proj-surplus');
+  if (surplusEl) {
+    surplusEl.textContent = formatINR(surplus);
+    surplusEl.classList.toggle('text-emerald-600', surplus > 0);
+    surplusEl.classList.toggle('text-rose-600', surplus === 0 && (income > 0 || expense > 0));
+  }
+  const tbody = $('proj-asset-body');
+  if (!tbody) return;
+
+  const assets = PROJ_ASSETS.map(a => ({
+    ...a,
+    value: Math.max(0, Number((tbody.querySelector(`input[data-key="${a.key}"][data-proj="value"]`) || {}).value) || 0),
+    ret: Number((tbody.querySelector(`input[data-key="${a.key}"][data-proj="ret"]`) || {}).value) || 0
+  }));
+  const totalV = assets.reduce((s, a) => s + a.value, 0);
+  const year = new Date().getFullYear();
+  const months = Math.max(0, (PROJ_TARGET_YEAR - year) * 12);
+
+  let corpus = 0;
+  assets.forEach(a => {
+    const weight = totalV > 0 ? a.value / totalV : (surplus > 0 ? 1 / assets.length : 0);
+    const sip = surplus * weight;
+    const fv = projFVAt(a.value, a.ret, sip, months);
+    const gain = fv - a.value - sip * months;
+    corpus += fv;
+    const wEl = tbody.querySelector(`.proj-weight[data-key="${a.key}"]`);
+    const fEl = tbody.querySelector(`.proj-fv[data-key="${a.key}"]`);
+    const gEl = tbody.querySelector(`.proj-gain[data-key="${a.key}"]`);
+    if (wEl) wEl.textContent = totalV > 0 || surplus > 0 ? `${(weight * 100).toFixed(1)}%` : '—';
+    if (fEl) fEl.textContent = formatINR(fv);
+    if (gEl) {
+      gEl.textContent = `${gain >= 0 ? '+' : '-'}${formatINR(Math.abs(gain))}`;
+      gEl.className = `px-4 py-2.5 text-right tabular-nums text-xs proj-gain ${gain >= 0 ? 'text-emerald-600' : 'text-rose-600'}`;
+    }
+  });
+
+  const totalInvested = totalV + surplus * months;
+  const totalGain = corpus - totalInvested;
+  const setText = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+  setText('proj-total-current', formatINR(totalV));
+  setText('proj-total-2050', formatINR(corpus));
+  setText('proj-total-gain', `${totalGain >= 0 ? '+' : '-'}${formatINR(Math.abs(totalGain))}`);
+
+  const kpi = (label, value, sub, colorClass) => `
+    <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+      <p class="text-xs font-medium text-slate-500 uppercase tracking-wide">${label}</p>
+      <p class="mt-2 text-xl font-bold ${colorClass} tabular-nums">${value}</p>
+      <p class="mt-1 text-xs text-slate-500">${sub}</p>
+    </div>`;
+  const kpiHost = $('proj-kpi-cards');
+  if (kpiHost) {
+    kpiHost.innerHTML =
+      kpi(`Projected Corpus @ ${PROJ_TARGET_YEAR}`, formatINR(corpus), `In ${months / 12} years at current surplus & returns`, 'text-indigo-700') +
+      kpi('Total Invested', formatINR(totalInvested), `Current ${formatINR(totalV)} + ${formatINR(surplus)}/mo surplus`, 'text-slate-900') +
+      kpi('Est. Investment Gains', `${totalGain >= 0 ? '+' : '-'}${formatINR(Math.abs(totalGain))}`, `${months / 12} yrs • monthly compounding`, totalGain >= 0 ? 'text-emerald-600' : 'text-rose-600') +
+      kpi('Monthly Surplus', formatINR(surplus), `${formatINR(income)} income − ${formatINR(expense)} expenses`, surplus > 0 ? 'text-sky-600' : 'text-slate-500');
+  }
+
+  // Chart — only instantiate while the tab is visible (0×0 canvas otherwise).
+  if (state.charts.proj) { state.charts.proj.destroy(); delete state.charts.proj; }
+  const canvas = $('chart-projection');
+  const visible = $('tab-projection') && !$('tab-projection').classList.contains('hidden');
+  if (!canvas || !visible || typeof globalThis.Chart === 'undefined') return;
+
+  const labels = [];
+  const corpusLine = [];
+  const investedLine = [];
+  for (let y = year; y <= PROJ_TARGET_YEAR; y++) {
+    labels.push(String(y));
+    const m = (y - year) * 12;
+    corpusLine.push(Math.round(assets.reduce((s, a) => {
+      const weight = totalV > 0 ? a.value / totalV : (surplus > 0 ? 1 / assets.length : 0);
+      return s + projFVAt(a.value, a.ret, surplus * weight, m);
+    }, 0)));
+    investedLine.push(Math.round(totalV + surplus * m));
+  }
+  state.charts.proj = new globalThis.Chart(canvas, {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [
+        { label: `Projected corpus @ ${PROJ_TARGET_YEAR}`, data: corpusLine, borderColor: '#4f46e5', backgroundColor: 'rgba(79,70,229,0.08)', fill: true, tension: 0.3, pointRadius: 0, borderWidth: 2 },
+        { label: 'Amount invested', data: investedLine, borderColor: '#94a3b8', borderDash: [5, 4], fill: false, tension: 0, pointRadius: 0, borderWidth: 1.5 }
+      ]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } } },
+      scales: {
+        y: { beginAtZero: true, grid: { color: chartGridColor() }, ticks: { callback: v => (v >= 1e7 ? `₹${(v / 1e7).toFixed(1)}Cr` : v >= 1e5 ? `₹${(v / 1e5).toFixed(1)}L` : `₹${Math.round(v / 1000)}K`) } },
+        x: { grid: { display: false }, ticks: { maxTicksLimit: 13 } }
+      }
+    }
+  });
+}
+
+function renderProjectionTab() {
+  const section = $('tab-projection');
+  if (!section) return;
+  const tbody = $('proj-asset-body');
+  if (tbody && !tbody.dataset.built) {
+    tbody.dataset.built = '1';
+    tbody.innerHTML = PROJ_ASSETS.map(a => `
+      <tr>
+        <td class="px-4 py-2.5 font-medium text-slate-800 whitespace-nowrap">${escapeHtml(a.label)}</td>
+        <td class="px-4 py-2.5 text-right"><input type="number" min="0" step="1000" data-proj="value" data-key="${a.key}" placeholder="0" class="proj-num w-32 text-right rounded-lg border border-slate-300 px-2 py-1.5 text-xs tabular-nums focus:ring-2 focus:ring-indigo-500 outline-none" /></td>
+        <td class="px-4 py-2.5 text-right"><input type="number" step="0.1" data-proj="ret" data-key="${a.key}" value="${a.ret}" class="proj-num w-20 text-right rounded-lg border border-slate-300 px-2 py-1.5 text-xs tabular-nums focus:ring-2 focus:ring-indigo-500 outline-none" /></td>
+        <td class="px-4 py-2.5 text-right tabular-nums text-xs text-slate-500 proj-weight" data-key="${a.key}">—</td>
+        <td class="px-4 py-2.5 text-right tabular-nums text-xs font-semibold text-slate-900 proj-fv" data-key="${a.key}">₹0</td>
+        <td class="px-4 py-2.5 text-right tabular-nums text-xs proj-gain" data-key="${a.key}">₹0</td>
+      </tr>`).join('');
+    section.addEventListener('input', (e) => {
+      if (e.target && e.target.classList && e.target.classList.contains('proj-num')) recalcProjection();
+    });
+    ['proj-income', 'proj-expense'].forEach(id => {
+      const el = $(id);
+      if (el && !el.dataset.bound) { el.dataset.bound = '1'; el.addEventListener('input', recalcProjection); }
+    });
+  }
+  // Prefill asset values from the workbook once investment data is available —
+  // retried on each render until it succeeds so an early empty state doesn't
+  // lock in zeros, and never overwrites a value the user already typed.
+  if (!state.projPrefilled && tbody) {
+    const totals = projectionPrefillValues();
+    if (PROJ_ASSETS.some(a => (totals.get(a.key) || 0) > 0)) {
+      state.projPrefilled = true;
+      PROJ_ASSETS.forEach(a => {
+        const v = totals.get(a.key) || 0;
+        if (v <= 0) return;
+        const inp = tbody.querySelector(`input[data-key="${a.key}"][data-proj="value"]`);
+        if (inp && !inp.value) inp.value = Math.round(v);
+      });
+    }
+  }
+  recalcProjection();
+}
+
 // ---------- TAB 6: LOANS & PAYMENTS ----------------------------------------------------
 function loanById(id) { return state.loans.find(l => l.id === id) || null; }
 function liabilityById(id) { return state.liabilities.find(l => l.id === id) || null; }
@@ -5438,8 +5836,6 @@ function populateAllDropdowns() {
 
   fillSelect('plan-owner', state.lists.owners);
   fillSelect('plan-filter-owner', state.lists.owners, 'All Owners');
-  const planSavingsHost = $('plan-savings-rows');
-  if (planSavingsHost && !planSavingsHost.children.length && !state.editingPlanId) addPlanSaveRow();
 
   // Liability dropdown for logging FY repayment summaries (value = liability id).
   const liaSel = $('lia-pay-liability');
@@ -5533,6 +5929,7 @@ function switchTab(tabId) {
     renderLiabilitiesTab();
   }
   if (tabId === 'categories') renderCategoriesTab();
+  if (tabId === 'projection') renderProjectionTab();
   if (tabId === 'activity' || tabId === 'access') renderActivityTab();
 }
 
@@ -5619,6 +6016,7 @@ function refreshAll() {
   renderLoansTab();
   renderLiabilitiesTab();
   renderCategoriesTab();
+  renderProjectionTab();
   renderActivityTab();
   updateConnectionUI();
   updateWorkbookInfo();
@@ -6090,6 +6488,21 @@ function confirmDelete() {
     if (applied) showToast(`Deleted ${applied} payment${applied === 1 ? '' : 's'} for ${formatFY(pending.fy)}.`, 'success');
     return;
   }
+  if (pending.kind === 'planNode') {
+    const { planId, index, plan } = pending;
+    closeDeleteModal();
+    const fresh = planById(planId) || plan;
+    if (!fresh) return;
+    const nodes = planNodesSeed(fresh);
+    if (index < 0 || index >= nodes.length) return;
+    nodes.splice(index, 1);
+    const res = planGoalCommit(fresh, nodes);
+    if (res && res.applied) {
+      state.editingPlanNode = null;
+      renderFuturePlansTab();
+    }
+    return;
+  }
   const cfg = LEDGER_CONFIG[pending.ledger];
   const label = cfg ? `Deleted ${cfg.singular}` : 'Entry deleted';
   closeDeleteModal();
@@ -6286,17 +6699,17 @@ function bindFormHandlers() {
       const name = ($('plan-name').value || '').trim();
       if (!name) { showToast('Enter a name for the plan.', 'error'); return; }
       const budget = Number($('plan-budget').value) || 0;
-      const saved = Number($('plan-saved').value) || 0;
-      if (budget < 0 || saved < 0) { showToast('Budget and saved amounts cannot be negative.', 'error'); return; }
+      if (budget < 0) { showToast('Budget cannot be negative.', 'error'); return; }
       const editingId = state.editingPlanId;
+      const existing = editingId ? planById(editingId) : null;
       const entry = {
         id: editingId || undefined,
         name,
         owner: $('plan-owner').value,
         budget,
-        saved,
+        saved: existing ? planSavedTotal(existing) : 0,
         targetDate: $('plan-target').value || '',
-        savings: formatSavingsSpec(collectPlanSavings()),
+        savings: existing ? (existing.savings || '') : '',
         notes: $('plan-notes').value.trim()
       };
       const opPayload = editingId
@@ -6561,11 +6974,18 @@ function bindEvents() {
       startLoanPaymentFor(actionEl.dataset.loan, actionEl.dataset.fy);
     } else if (action === 'lpay-fy-delete') {
       requestDeleteLoanFy(actionEl.dataset.loan, actionEl.dataset.fy);
-    } else if (action === 'plan-save-add') {
-      addPlanSaveRow();
-    } else if (action === 'plan-save-remove') {
-      const row = actionEl.closest('.plan-save-row');
-      if (row) row.remove();
+    } else if (action === 'plan-node-add') {
+      addPlanNode(actionEl.dataset.plan, actionEl);
+    } else if (action === 'plan-node-edit') {
+      state.editingPlanNode = { planId: actionEl.dataset.plan, index: Number(actionEl.dataset.index) };
+      renderFuturePlansTab();
+    } else if (action === 'plan-node-save') {
+      savePlanNodeEdit(actionEl.dataset.plan, Number(actionEl.dataset.index), actionEl);
+    } else if (action === 'plan-node-cancel') {
+      state.editingPlanNode = null;
+      renderFuturePlansTab();
+    } else if (action === 'plan-node-delete') {
+      requestDeletePlanNode(actionEl.dataset.plan, Number(actionEl.dataset.index));
     } else if (action === 'edit') {
       if (actionEl.dataset.type === 'loan') startLoanEdit(actionEl.dataset.id);
       else if (actionEl.dataset.type === 'liability') startLiabilityEdit(actionEl.dataset.id);
