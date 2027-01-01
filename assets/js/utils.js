@@ -468,6 +468,130 @@ export function formatGoalSpec(items = []) {
   return segs.length ? `GoalSpec:${segs.join('|')}` : '';
 }
 
+// ---------- Wealth 2050 projection config -------------------------------------
+// The "Wealth 2050" sheet stores the calculator state as one spec string:
+//   "ProjSpec:2027-01~300000~150000|mf~Mutual Funds~20619106~0~12|..."
+// Segment 1 = startMonth~monthlyIncome~monthlyExpense; each later segment =
+// assetKey~label~currentValue~monthlyInvested~returnPct.
+const projSpecNum = (v) => {
+  const n = Number(String(v == null ? '' : v).replace(/[₹,\s]/g, ''));
+  return Number.isFinite(n) ? n : 0;
+};
+const projSpecClean = (v) => String(v == null ? '' : v).replace(/[~|•]/g, ' ').replace(/\s+/g, ' ').trim();
+
+export function parseProjSpec(raw) {
+  const m = /ProjSpec:([^\n]+)/i.exec(String(raw == null ? '' : raw));
+  if (!m) return null;
+  const segs = m[1].split('|').map(s => s.trim()).filter(Boolean);
+  if (!segs.length) return null;
+  const head = segs[0].split('~');
+  const out = {
+    startMonth: projSpecClean(head[0]),
+    income: projSpecNum(head[1]),
+    expense: projSpecNum(head[2]),
+    assets: []
+  };
+  for (const seg of segs.slice(1)) {
+    const p = seg.split('~');
+    const label = projSpecClean(p[1]);
+    const value = projSpecNum(p[2]);
+    const monthly = projSpecNum(p[3]);
+    const ret = projSpecNum(p[4]);
+    if (!label && !(value || monthly || ret)) continue;
+    out.assets.push({
+      key: projSpecClean(p[0]) || label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `asset-${out.assets.length + 1}`,
+      label,
+      value,
+      monthly,
+      ret
+    });
+  }
+  return out;
+}
+
+export function formatProjSpec(cfg = {}) {
+  const src = cfg && typeof cfg === 'object' ? cfg : {};
+  const head = [projSpecClean(src.startMonth), projSpecNum(src.income), projSpecNum(src.expense)].join('~');
+  const assetSegs = (Array.isArray(src.assets) ? src.assets : [])
+    .map(a => ({
+      key: projSpecClean(a && a.key),
+      label: projSpecClean(a && a.label),
+      value: projSpecNum(a && a.value),
+      monthly: projSpecNum(a && a.monthly),
+      ret: projSpecNum(a && a.ret)
+    }))
+    .filter(a => a.label)
+    .map(a => [a.key || a.label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), a.label, a.value, a.monthly, a.ret].join('~'));
+  return `ProjSpec:${[head, ...assetSegs].join('|')}`;
+}
+
+// ---------- Wealth 2050 per-record specs ---------------------------------------
+// The "Wealth 2050" sheet stores one workbook row per record:
+//   Asset class: "ProjAsset:mf~Mutual Funds~2319938~12"   (key~label~value~ret)
+//   Month log:   "ProjMonth:2027-01~300000~150000|mf~25000|gold~5000"
+//                (month~income~expense|assetKey~invested|...)
+const projSlug = (v) => projSpecClean(v).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+
+export function parseProjAsset(raw) {
+  const m = /ProjAsset:([^\n|]+)/i.exec(String(raw == null ? '' : raw));
+  if (!m) return null;
+  const p = m[1].split('~');
+  const label = projSpecClean(p[1]);
+  return {
+    kind: 'asset',
+    key: projSpecClean(p[0]) || projSlug(label) || 'asset',
+    label,
+    value: projSpecNum(p[2]),
+    ret: projSpecNum(p[3])
+  };
+}
+
+export function formatProjAsset(a = {}) {
+  const src = a && typeof a === 'object' ? a : {};
+  const label = projSpecClean(src.label);
+  const key = projSpecClean(src.key) || projSlug(label) || 'asset';
+  return `ProjAsset:${key}~${label}~${projSpecNum(src.value)}~${projSpecNum(src.ret)}`;
+}
+
+export function parseProjMonth(raw) {
+  const m = /ProjMonth:([^\n]+)/i.exec(String(raw == null ? '' : raw));
+  if (!m) return null;
+  const segs = m[1].split('|').map(s => s.trim()).filter(Boolean);
+  if (!segs.length) return null;
+  const head = segs[0].split('~');
+  const month = projSpecClean(head[0]);
+  if (!/^\d{4}-\d{2}$/.test(month)) return null;
+  const invested = {};
+  for (const seg of segs.slice(1)) {
+    const p = seg.split('~');
+    const key = projSpecClean(p[0]);
+    const amt = projSpecNum(p[1]);
+    if (key) invested[key] = amt;
+  }
+  return { kind: 'month', month, income: projSpecNum(head[1]), expense: projSpecNum(head[2]), invested };
+}
+
+export function formatProjMonth(rec = {}) {
+  const src = rec && typeof rec === 'object' ? rec : {};
+  const month = projSpecClean(src.month);
+  const head = [month, projSpecNum(src.income), projSpecNum(src.expense)].join('~');
+  const inv = src.invested && typeof src.invested === 'object' ? src.invested : {};
+  const segs = Object.keys(inv)
+    .map(k => ({ key: projSpecClean(k), amt: projSpecNum(inv[k]) }))
+    .filter(s => s.key && s.amt > 0)
+    .map(s => `${s.key}~${s.amt}`);
+  return `ProjMonth:${[head, ...segs].join('|')}`;
+}
+
+// Kind-aware entry parse: 'asset' | 'month' | 'scenario' (legacy) | null.
+export function parseProjEntry(raw) {
+  const s = String(raw == null ? '' : raw);
+  if (/^ProjAsset:/i.test(s.trim())) return parseProjAsset(s);
+  if (/^ProjMonth:/i.test(s.trim())) return parseProjMonth(s);
+  if (/^ProjSpec:/i.test(s.trim())) return { kind: 'scenario', ...parseProjSpec(s) };
+  return null;
+}
+
 // ---------- FIRE / retirement planning ---------------------------------------
 // Monthly-compounding SIP solver: returns the initial monthly SIP (growing once
 // a year at `growth`) needed to reach `target` in `years` years at `annualReturn`.

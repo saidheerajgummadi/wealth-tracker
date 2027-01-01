@@ -16,7 +16,8 @@ import {
 import {
   formatFY, formatINR2, formatMonthLabel, formatDuration, minutesBetween, makeId,
   normalizeFY, normalizeMonthValue, round2, toDateOnly, toIsoTimestamp,
-  investmentPhase, loanDirectionLabel, paymentBelongsToLoan, paymentBelongsToLiability
+  investmentPhase, loanDirectionLabel, paymentBelongsToLoan, paymentBelongsToLiability,
+  parseProjEntry
 } from './utils.js';
 
 // ---------- Ledger configuration -------------------------------------------
@@ -77,6 +78,12 @@ export const LEDGER_CONFIG = {
     idPrefix: 'plan', opAdd: 'Add Future Plan', opDelete: 'Delete Future Plan', opUpdate: 'Update Future Plan', dateField: 'targetDate',
     fields: ['name', 'owner', 'budget', 'saved', 'targetDate', 'savings', 'notes'],
     numbers: ['budget', 'saved'], money: ['budget', 'saved'], dates: ['targetDate'], nativeId: false, hasPhase: false
+  },
+  wealthProjection: {
+    key: 'wealthProjection', type: 'wealthProjection', sheetName: 'Wealth 2050', title: 'Wealth 2050 Projection', singular: 'projection config',
+    idPrefix: 'proj', opAdd: 'Save Wealth 2050', opDelete: 'Delete Wealth 2050 Projection', opUpdate: 'Update Wealth 2050',
+    fields: ['name', 'config', 'notes'],
+    numbers: [], money: [], dates: [], nativeId: false, hasPhase: false
   }
 };
 
@@ -214,6 +221,7 @@ export function createInitialWork() {
     liabilities: seedLiabilities,
     liabilityPayments: seedPayments,
     futurePlans: [],
+    wealthProjection: [],
     accessLog: [],
     auditLog: []
   };
@@ -227,7 +235,7 @@ export function hydrateWork(raw) {
     schemaVersion: SCHEMA_VERSION,
     lists: normalizeLists(source.lists, base.lists),
     income: [], expenses: [], marriageExpenses: [], investments: [], loans: [], loanPayments: [],
-    liabilities: base.liabilities, liabilityPayments: base.liabilityPayments, futurePlans: [],
+    liabilities: base.liabilities, liabilityPayments: base.liabilityPayments, futurePlans: [], wealthProjection: [],
     accessLog: Array.isArray(source.accessLog) ? source.accessLog.map(normalizeAccessRow) : [],
     auditLog: Array.isArray(source.auditLog) ? source.auditLog.map(normalizeAuditRow) : []
   };
@@ -335,6 +343,15 @@ export function summarizeEntry(ledger, entry = {}) {
       return `${formatFY(e.fy)} repayment summary for "${e.liabilityName || 'Unknown liability'}" (principal ${formatINR2(e.principal)}, interest ${formatINR2(e.interest)})`;
     case 'futurePlans':
       return `Future plan "${e.name || 'Untitled'}" — budget ${formatINR2(e.budget)}, saved ${formatINR2(e.saved)}${e.targetDate ? `, target ${e.targetDate}` : ''}`;
+    case 'wealthProjection': {
+      const cfg = parseProjEntry(e.config);
+      if (cfg && cfg.kind === 'asset') return `Wealth 2050 asset class "${cfg.label || e.name || 'Untitled'}" (value ${formatINR2(cfg.value)}, return ${cfg.ret}%)`;
+      if (cfg && cfg.kind === 'month') {
+        const inv = cfg.invested && typeof cfg.invested === 'object' ? Object.values(cfg.invested).reduce((s, v) => s + (Number(v) || 0), 0) : 0;
+        return `Wealth 2050 month ${formatMonthLabel(cfg.month)} — income ${formatINR2(cfg.income)}, expense ${formatINR2(cfg.expense)}, invested ${formatINR2(inv)}`;
+      }
+      return `Wealth 2050 projection config "${e.name || 'Untitled'}"`;
+    }
     default:
       return `${ledger} entry`;
   }

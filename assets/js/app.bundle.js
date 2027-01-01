@@ -769,6 +769,130 @@ function formatGoalSpec(items = []) {
   return segs.length ? `GoalSpec:${segs.join('|')}` : '';
 }
 
+// ---------- Wealth 2050 projection config -------------------------------------
+// The "Wealth 2050" sheet stores the calculator state as one spec string:
+//   "ProjSpec:2027-01~300000~150000|mf~Mutual Funds~20619106~0~12|..."
+// Segment 1 = startMonth~monthlyIncome~monthlyExpense; each later segment =
+// assetKey~label~currentValue~monthlyInvested~returnPct.
+const projSpecNum = (v) => {
+  const n = Number(String(v == null ? '' : v).replace(/[₹,\s]/g, ''));
+  return Number.isFinite(n) ? n : 0;
+};
+const projSpecClean = (v) => String(v == null ? '' : v).replace(/[~|•]/g, ' ').replace(/\s+/g, ' ').trim();
+
+function parseProjSpec(raw) {
+  const m = /ProjSpec:([^\n]+)/i.exec(String(raw == null ? '' : raw));
+  if (!m) return null;
+  const segs = m[1].split('|').map(s => s.trim()).filter(Boolean);
+  if (!segs.length) return null;
+  const head = segs[0].split('~');
+  const out = {
+    startMonth: projSpecClean(head[0]),
+    income: projSpecNum(head[1]),
+    expense: projSpecNum(head[2]),
+    assets: []
+  };
+  for (const seg of segs.slice(1)) {
+    const p = seg.split('~');
+    const label = projSpecClean(p[1]);
+    const value = projSpecNum(p[2]);
+    const monthly = projSpecNum(p[3]);
+    const ret = projSpecNum(p[4]);
+    if (!label && !(value || monthly || ret)) continue;
+    out.assets.push({
+      key: projSpecClean(p[0]) || label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `asset-${out.assets.length + 1}`,
+      label,
+      value,
+      monthly,
+      ret
+    });
+  }
+  return out;
+}
+
+function formatProjSpec(cfg = {}) {
+  const src = cfg && typeof cfg === 'object' ? cfg : {};
+  const head = [projSpecClean(src.startMonth), projSpecNum(src.income), projSpecNum(src.expense)].join('~');
+  const assetSegs = (Array.isArray(src.assets) ? src.assets : [])
+    .map(a => ({
+      key: projSpecClean(a && a.key),
+      label: projSpecClean(a && a.label),
+      value: projSpecNum(a && a.value),
+      monthly: projSpecNum(a && a.monthly),
+      ret: projSpecNum(a && a.ret)
+    }))
+    .filter(a => a.label)
+    .map(a => [a.key || a.label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), a.label, a.value, a.monthly, a.ret].join('~'));
+  return `ProjSpec:${[head, ...assetSegs].join('|')}`;
+}
+
+// ---------- Wealth 2050 per-record specs ---------------------------------------
+// The "Wealth 2050" sheet stores one workbook row per record:
+//   Asset class: "ProjAsset:mf~Mutual Funds~2319938~12"   (key~label~value~ret)
+//   Month log:   "ProjMonth:2027-01~300000~150000|mf~25000|gold~5000"
+//                (month~income~expense|assetKey~invested|...)
+const projSlug = (v) => projSpecClean(v).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+
+function parseProjAsset(raw) {
+  const m = /ProjAsset:([^\n|]+)/i.exec(String(raw == null ? '' : raw));
+  if (!m) return null;
+  const p = m[1].split('~');
+  const label = projSpecClean(p[1]);
+  return {
+    kind: 'asset',
+    key: projSpecClean(p[0]) || projSlug(label) || 'asset',
+    label,
+    value: projSpecNum(p[2]),
+    ret: projSpecNum(p[3])
+  };
+}
+
+function formatProjAsset(a = {}) {
+  const src = a && typeof a === 'object' ? a : {};
+  const label = projSpecClean(src.label);
+  const key = projSpecClean(src.key) || projSlug(label) || 'asset';
+  return `ProjAsset:${key}~${label}~${projSpecNum(src.value)}~${projSpecNum(src.ret)}`;
+}
+
+function parseProjMonth(raw) {
+  const m = /ProjMonth:([^\n]+)/i.exec(String(raw == null ? '' : raw));
+  if (!m) return null;
+  const segs = m[1].split('|').map(s => s.trim()).filter(Boolean);
+  if (!segs.length) return null;
+  const head = segs[0].split('~');
+  const month = projSpecClean(head[0]);
+  if (!/^\d{4}-\d{2}$/.test(month)) return null;
+  const invested = {};
+  for (const seg of segs.slice(1)) {
+    const p = seg.split('~');
+    const key = projSpecClean(p[0]);
+    const amt = projSpecNum(p[1]);
+    if (key) invested[key] = amt;
+  }
+  return { kind: 'month', month, income: projSpecNum(head[1]), expense: projSpecNum(head[2]), invested };
+}
+
+function formatProjMonth(rec = {}) {
+  const src = rec && typeof rec === 'object' ? rec : {};
+  const month = projSpecClean(src.month);
+  const head = [month, projSpecNum(src.income), projSpecNum(src.expense)].join('~');
+  const inv = src.invested && typeof src.invested === 'object' ? src.invested : {};
+  const segs = Object.keys(inv)
+    .map(k => ({ key: projSpecClean(k), amt: projSpecNum(inv[k]) }))
+    .filter(s => s.key && s.amt > 0)
+    .map(s => `${s.key}~${s.amt}`);
+  return `ProjMonth:${[head, ...segs].join('|')}`;
+}
+
+// Kind-aware entry parse: 'asset' | 'month' | 'scenario' (legacy) | null.
+function parseProjEntry(raw) {
+  const s = String(raw == null ? '' : raw);
+  if (/^ProjAsset:/i.test(s.trim())) return parseProjAsset(s);
+  if (/^ProjMonth:/i.test(s.trim())) return parseProjMonth(s);
+  if (/^ProjSpec:/i.test(s.trim())) return { kind: 'scenario', ...parseProjSpec(s) };
+  return null;
+}
+
 // ---------- FIRE / retirement planning ---------------------------------------
 // Monthly-compounding SIP solver: returns the initial monthly SIP (growing once
 // a year at `growth`) needed to reach `target` in `years` years at `annualReturn`.
@@ -1972,6 +2096,12 @@ const LEDGER_CONFIG = {
     idPrefix: 'plan', opAdd: 'Add Future Plan', opDelete: 'Delete Future Plan', opUpdate: 'Update Future Plan', dateField: 'targetDate',
     fields: ['name', 'owner', 'budget', 'saved', 'targetDate', 'savings', 'notes'],
     numbers: ['budget', 'saved'], money: ['budget', 'saved'], dates: ['targetDate'], nativeId: false, hasPhase: false
+  },
+  wealthProjection: {
+    key: 'wealthProjection', type: 'wealthProjection', sheetName: 'Wealth 2050', title: 'Wealth 2050 Projection', singular: 'projection config',
+    idPrefix: 'proj', opAdd: 'Save Wealth 2050', opDelete: 'Delete Wealth 2050 Projection', opUpdate: 'Update Wealth 2050',
+    fields: ['name', 'config', 'notes'],
+    numbers: [], money: [], dates: [], nativeId: false, hasPhase: false
   }
 };
 
@@ -2109,6 +2239,7 @@ function createInitialWork() {
     liabilities: seedLiabilities,
     liabilityPayments: seedPayments,
     futurePlans: [],
+    wealthProjection: [],
     accessLog: [],
     auditLog: []
   };
@@ -2122,7 +2253,7 @@ function hydrateWork(raw) {
     schemaVersion: SCHEMA_VERSION,
     lists: normalizeLists(source.lists, base.lists),
     income: [], expenses: [], marriageExpenses: [], investments: [], loans: [], loanPayments: [],
-    liabilities: base.liabilities, liabilityPayments: base.liabilityPayments, futurePlans: [],
+    liabilities: base.liabilities, liabilityPayments: base.liabilityPayments, futurePlans: [], wealthProjection: [],
     accessLog: Array.isArray(source.accessLog) ? source.accessLog.map(normalizeAccessRow) : [],
     auditLog: Array.isArray(source.auditLog) ? source.auditLog.map(normalizeAuditRow) : []
   };
@@ -2230,6 +2361,15 @@ function summarizeEntry(ledger, entry = {}) {
       return `${formatFY(e.fy)} repayment summary for "${e.liabilityName || 'Unknown liability'}" (principal ${formatINR2(e.principal)}, interest ${formatINR2(e.interest)})`;
     case 'futurePlans':
       return `Future plan "${e.name || 'Untitled'}" — budget ${formatINR2(e.budget)}, saved ${formatINR2(e.saved)}${e.targetDate ? `, target ${e.targetDate}` : ''}`;
+    case 'wealthProjection': {
+      const cfg = parseProjEntry(e.config);
+      if (cfg && cfg.kind === 'asset') return `Wealth 2050 asset class "${cfg.label || e.name || 'Untitled'}" (value ${formatINR2(cfg.value)}, return ${cfg.ret}%)`;
+      if (cfg && cfg.kind === 'month') {
+        const inv = cfg.invested && typeof cfg.invested === 'object' ? Object.values(cfg.invested).reduce((s, v) => s + (Number(v) || 0), 0) : 0;
+        return `Wealth 2050 month ${formatMonthLabel(cfg.month)} — income ${formatINR2(cfg.income)}, expense ${formatINR2(cfg.expense)}, invested ${formatINR2(inv)}`;
+      }
+      return `Wealth 2050 projection config "${e.name || 'Untitled'}"`;
+    }
     default:
       return `${ledger} entry`;
   }
@@ -2550,6 +2690,7 @@ const WORKSHEET_NAMES = {
   liabilities: 'Liabilities',
   liabilityPayments: 'Liability Payments',
   futurePlans: 'Future Plans',
+  wealthProjection: 'Wealth 2050',
   categories: 'Categories & Lists',
   accessLog: 'Access Log',
   auditLog: 'Audit Log'
@@ -2854,6 +2995,15 @@ const LEDGER_SHEET_SPECS = [
       { header: 'Notes', field: 'notes', type: 'string', width: 30 },
       ...AUDIT_COLS, ENTRY_ID_COL
     ]
+  },
+  {
+    sheetName: WORKSHEET_NAMES.wealthProjection, ledger: 'wealthProjection', tabColor: 'FF0EA5E9',
+    columns: [
+      { header: 'Name', field: 'name', type: 'string', width: 22 },
+      { header: 'Config', field: 'config', type: 'string', width: 90 },
+      { header: 'Notes', field: 'notes', type: 'string', width: 30 },
+      ...AUDIT_COLS, ENTRY_ID_COL
+    ]
   }
 ];
 
@@ -2944,6 +3094,10 @@ const LEDGER_ALIASES = {
     budgetinr: 'budget', budget: 'budget',
     savedinr: 'saved', saved: 'saved', targetdate: 'targetDate',
     savingsbreakdown: 'savings', howsaved: 'savings', savings: 'savings',
+    notes: 'notes', updatedby: 'updatedBy', updatedat: 'updatedAt', entryid: 'id'
+  },
+  wealthProjection: {
+    name: 'name', config: 'config', projectionconfig: 'config', projconfig: 'config',
     notes: 'notes', updatedby: 'updatedBy', updatedat: 'updatedAt', entryid: 'id'
   }
 };
@@ -3379,7 +3533,7 @@ function buildDashboardSheet(wb, work) {
 
   const footerRow = Math.max(nextLiab, nextLoans) + 2;
   mergeSet(ws, 1, footerRow, 8, footerRow,
-    `Generated by Wealth Tracker v${APP_VERSION} • Ledger sheets: Income, Expenses, Marriage Expenses, Pre-Marriage Assets, Post-Marriage Assets, Real Estate Assets, Loans, Loan Payments, Liabilities, Liability Payments, Future Plans. Do not rename sheets or header rows — the app reads them by name.`,
+    `Generated by Wealth Tracker v${APP_VERSION} • Ledger sheets: Income, Expenses, Marriage Expenses, Pre-Marriage Assets, Post-Marriage Assets, Real Estate Assets, Loans, Loan Payments, Liabilities, Liability Payments, Future Plans, Wealth 2050. Do not rename sheets or header rows — the app reads them by name.`,
     NOTE_STYLE);
   return ws;
 }
@@ -3859,7 +4013,8 @@ const UI_TYPE_TO_LEDGER = {
   loanPayment: 'loanPayments',
   liability: 'liabilities',
   liabilityPayment: 'liabilityPayments',
-  futurePlan: 'futurePlans'
+  futurePlan: 'futurePlans',
+  wealthProjection: 'wealthProjection'
 };
 
 class UiError extends Error {
@@ -4041,7 +4196,7 @@ const state = {
   work: initialSavedWork ? hydrateWork(initialSavedWork) : createInitialWork(),
   // Mirrors of state.work kept for rendering (synced by syncStateFromWork).
   lists: {}, income: [], expenses: [], marriageExpenses: [], investments: [],
-  loans: [], loanPayments: [], liabilities: [], liabilityPayments: [], futurePlans: [], accessLog: [], auditLog: [],
+  loans: [], loanPayments: [], liabilities: [], liabilityPayments: [], futurePlans: [], wealthProjection: [], accessLog: [], auditLog: [],
   charts: {},
   expandedPortfolios: new Set(),
   expandedLoans: new Set(),
@@ -8659,10 +8814,18 @@ function renderInvestmentsTab() {
     : `<tr><td colspan="10" class="px-4 py-8 text-center text-xs text-slate-400">${all.length ? 'No assets match your filters.' : 'No assets yet — add your first holding using the form above.'}</td></tr>`;
 }
 
-// ---------- WEALTH 2050 PROJECTION (static calculator) -----------------------------
-// Standalone what-if calculator — inputs live only in the DOM, nothing is saved
-// to the workbook. Monthly surplus (income − expenses) is invested pro-rata to
-// current holdings and compounded monthly at each asset class's expected return.
+// ---------- WEALTH 2050 PROJECTION ---------------------------------------------
+// Every asset class and every logged month is its own wealthProjection workbook
+// row (see parseProjEntry in utils.js):
+//   ProjAsset:key~label~currentValue~returnPct
+//   ProjMonth:YYYY-MM~income~expense|assetKey~invested|...
+// The projection compounds each asset's current value (from today) and every
+// logged monthly amount at its expected return through Dec 2050.
+const PROJ_END_KEY = '2050-12'; // December 2050
+const PROJ_END_LABEL = 'Dec 2050';
+
+// Asset classes are derived from Assets & Investments holdings (Post-Marriage
+// + Real Estate), same mapping the old calculator used.
 const PROJ_ASSETS = [
   { key: 'mf',     label: 'Mutual Funds',       ret: 12 },
   { key: 'equity', label: 'Stocks / Equity',    ret: 12 },
@@ -8673,7 +8836,6 @@ const PROJ_ASSETS = [
   { key: 'epf',    label: 'EPF',                ret: 8.15 },
   { key: 'other',  label: 'Other',              ret: 8 },
 ];
-const PROJ_TARGET_YEAR = 2050;
 
 const projCategoryKey = (category, phase) => {
   const c = String(category || '').toLowerCase();
@@ -8699,59 +8861,247 @@ function projectionPrefillValues() {
   return totals;
 }
 
-// Future value of `value` plus `sip` paid monthly for `months` at annual `ret`%.
-function projFVAt(value, ret, sip, months) {
-  const i = (Number(ret) || 0) / 100 / 12;
-  if (Math.abs(i) < 1e-9) return value + sip * months;
-  const g = Math.pow(1 + i, months);
-  return value * g + (sip > 0 ? sip * (g - 1) / i : 0);
+// Derived asset rows: fixed classes with live current values from holdings.
+function projDerivedAssets() {
+  const totals = projectionPrefillValues();
+  return PROJ_ASSETS.map(a => ({
+    key: a.key, label: a.label, ret: a.ret,
+    value: Math.round(totals.get(a.key) || 0)
+  }));
+}
+
+// Whole months between two YYYY-MM keys (b - a).
+function projMonthDiff(a, b) {
+  const pa = /^(\d{4})-(\d{2})$/.exec(String(a || ''));
+  const pb = /^(\d{4})-(\d{2})$/.exec(String(b || ''));
+  if (!pa || !pb) return 0;
+  return (Number(pb[1]) - Number(pa[1])) * 12 + (Number(pb[2]) - Number(pa[2]));
+}
+
+function projEntries(kind) {
+  return (state.wealthProjection || [])
+    .map(entry => ({ entry, cfg: parseProjEntry(entry && entry.config) }))
+    .filter(x => x.cfg && x.cfg.kind === kind);
+}
+const projMonthRows = () =>
+  projEntries('month').sort((a, b) => String(a.cfg.month).localeCompare(String(b.cfg.month)));
+
+function projInvestedTotal(cfg) {
+  const inv = cfg && cfg.invested && typeof cfg.invested === 'object' ? cfg.invested : {};
+  return Object.keys(inv).reduce((s, k) => s + (Number(inv[k]) || 0), 0);
+}
+
+// Months whose edit panel is expanded (keyed by YYYY-MM).
+function projOpenMonths() {
+  if (!state.projOpenMonths) state.projOpenMonths = new Set();
+  return state.projOpenMonths;
+}
+
+// Asset-class row: label + live value are read-only (derived from holdings);
+// only the expected return is editable (page-local, feeds the projection).
+function projAssetRowHtml(a) {
+  const inp = 'w-20 text-right rounded-lg border border-slate-300 px-2 py-1.5 text-xs tabular-nums outline-none focus:ring-2 focus:ring-indigo-500';
+  return `
+    <tr data-key="${escapeHtml(a.key)}">
+      <td class="px-4 py-2.5 font-medium text-slate-800 whitespace-nowrap">${escapeHtml(a.label)}</td>
+      <td class="px-4 py-2.5 text-right tabular-nums text-xs text-slate-700">${a.value ? formatINR(a.value) : '—'}</td>
+      <td class="px-4 py-2.5 text-right"><input type="number" step="0.1" min="0" data-aret="${escapeHtml(a.key)}" value="${a.ret}" class="${inp}" /></td>
+      <td class="px-4 py-2.5 text-right tabular-nums text-xs font-semibold text-slate-900 proj-fv">₹0</td>
+      <td class="px-4 py-2.5 text-right tabular-nums text-xs proj-gain">₹0</td>
+    </tr>`;
+}
+
+function addProjMonth() {
+  const input = $('proj-month-input');
+  const month = String((input && input.value) || '').trim();
+  if (!/^\d{4}-\d{2}$/.test(month)) { showToast('Pick a month first.', 'warning'); return; }
+  const existing = projMonthRows().find(r => r.cfg.month === month);
+  if (existing) {
+    projOpenMonths().add(month);
+    renderProjectionTab();
+    showToast(`${formatMonthLabel(month)} is already logged — opened for editing.`, 'warning');
+    return;
+  }
+  const res = commitOp(createOp('add', {
+    ledger: 'wealthProjection',
+    entry: { name: formatMonthLabel(month), config: formatProjMonth({ month, income: 0, expense: 0, invested: {} }), notes: '' }
+  }), `Month ${formatMonthLabel(month)} added`);
+  if (res && res.applied) {
+    projOpenMonths().add(month);
+    renderProjectionTab();
+  }
+}
+
+// Reads the expanded edit panel for `monthKey` and commits the month record.
+function saveProjMonth(monthKey, panel) {
+  if (!panel) return;
+  const field = (f) => { const el = panel.querySelector(`input[data-mfield="${f}"]`); return el ? el.value : ''; };
+  const income = Math.max(0, Number(field('income')) || 0);
+  const expense = Math.max(0, Number(field('expense')) || 0);
+  const invested = {};
+  panel.querySelectorAll('input[data-mfield="invested"]').forEach(inp => {
+    invested[inp.dataset.akey] = Math.max(0, Number(inp.value) || 0);
+  });
+  const existing = projMonthRows().find(r => r.cfg.month === monthKey);
+  const entry = {
+    name: formatMonthLabel(monthKey),
+    config: formatProjMonth({ month: monthKey, income, expense, invested }),
+    notes: existing ? (existing.entry.notes || '') : ''
+  };
+  const opPayload = existing
+    ? { ledger: 'wealthProjection', targetId: existing.entry.id, entry }
+    : { ledger: 'wealthProjection', entry };
+  const res = commitOp(createOp(existing ? 'update' : 'add', opPayload), `${formatMonthLabel(monthKey)} saved`);
+  if (res && res.applied) projOpenMonths().delete(monthKey);
+}
+
+function cancelProjMonth(monthKey) {
+  projOpenMonths().delete(monthKey);
+  renderProjLedger();
+}
+
+// Expanded edit panel for one month record — income, expenses and a monthly
+// invested input per asset class.
+function projMonthPanelHtml({ entry, cfg }, assets) {
+  const num = (v) => (Number(v) ? Number(v) : '');
+  const inp = 'w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs tabular-nums outline-none focus:ring-2 focus:ring-indigo-500';
+  const fy = fyForDate(cfg.month);
+  return `
+    <tr class="proj-m proj-month-panel" data-fy="${escapeHtml(fy)}" data-month="${escapeHtml(cfg.month)}"><td colspan="5" class="px-4 py-3 bg-slate-50/70">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <label class="block">
+          <span class="block text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-1">Income (₹)</span>
+          <input type="number" min="0" step="1000" data-mfield="income" value="${num(cfg.income)}" class="${inp}" />
+        </label>
+        <label class="block">
+          <span class="block text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-1">Expenses (₹)</span>
+          <input type="number" min="0" step="1000" data-mfield="expense" value="${num(cfg.expense)}" class="${inp}" />
+        </label>
+        <div class="flex items-end">
+          <p class="text-[11px] text-slate-500 leading-relaxed">Invested amounts are logged per asset class — they don't have to match income − expenses (you can hold cash in bank or invest later).</p>
+        </div>
+      </div>
+      <div class="mt-3">
+        <p class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Invested per asset class (₹)</p>
+        <div class="mt-1.5 grid grid-cols-2 sm:grid-cols-4 gap-2">
+          ${assets.map(a => `
+            <label class="block">
+              <span class="block text-[11px] text-slate-500 mb-0.5 truncate">${escapeHtml(a.label || a.key)}</span>
+              <input type="number" min="0" step="500" data-mfield="invested" data-akey="${escapeHtml(a.key)}" value="${num(cfg.invested ? cfg.invested[a.key] : 0)}" class="${inp}" />
+            </label>`).join('')}
+        </div>
+      </div>
+      <div class="mt-3 flex items-center gap-2">
+        <button type="button" data-action="proj-month-save" data-month="${escapeHtml(cfg.month)}" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition">Save month</button>
+        <button type="button" data-action="proj-month-cancel" data-month="${escapeHtml(cfg.month)}" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 border border-slate-200 transition">Cancel</button>
+        <button type="button" data-action="delete" data-type="wealthProjection" data-id="${escapeHtml(entry.id)}" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 border border-rose-200 transition ml-auto">Delete month</button>
+      </div>
+    </td></tr>`;
+}
+
+// Renders the FY-grouped monthly savings log (saved records only).
+function renderProjLedger() {
+  const body = $('proj-ledger-body');
+  if (!body) return;
+  const rows = projMonthRows();
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="5" class="px-4 py-8 text-center text-xs text-slate-400">No months logged yet — pick a month above and press <strong>Add month</strong>.</td></tr>`;
+    return;
+  }
+  const assets = projDerivedAssets();
+  const open = projOpenMonths();
+  const groups = [];
+  rows.forEach(r => {
+    const fy = fyForDate(r.cfg.month);
+    const last = groups[groups.length - 1];
+    if (last && last.fy === fy) last.rows.push(r);
+    else groups.push({ fy, rows: [r] });
+  });
+  let cum = 0;
+  body.innerHTML = groups.map(g => {
+    let gInv = 0; let gInc = 0; let gExp = 0;
+    const monthHtml = g.rows.map(({ entry, cfg }) => {
+      const inv = projInvestedTotal(cfg);
+      cum += inv; gInv += inv; gInc += cfg.income; gExp += cfg.expense;
+      const isOpen = open.has(cfg.month);
+      return `
+        <tr class="proj-m proj-month-row cursor-pointer hover:bg-slate-50 transition" data-fy="${escapeHtml(g.fy)}" data-month="${escapeHtml(cfg.month)}">
+          <td class="px-4 py-2">
+            <span class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 whitespace-nowrap">
+              <svg class="w-2.5 h-2.5 ${isOpen ? 'rotate-90' : ''} text-slate-300 transition-transform" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" /></svg>
+              ${escapeHtml(formatMonthLabel(cfg.month))}
+            </span>
+          </td>
+          <td class="px-4 py-2 text-right tabular-nums text-xs text-slate-600">${cfg.income ? formatINR(cfg.income) : '—'}</td>
+          <td class="px-4 py-2 text-right tabular-nums text-xs text-slate-600">${cfg.expense ? formatINR(cfg.expense) : '—'}</td>
+          <td class="px-4 py-2 text-right tabular-nums text-xs font-medium text-slate-800">${inv ? formatINR(inv) : '—'}</td>
+          <td class="px-4 py-2 text-right tabular-nums text-xs text-slate-500">${formatINR(cum)}</td>
+        </tr>
+        ${isOpen ? projMonthPanelHtml({ entry, cfg }, assets) : ''}`;
+    }).join('');
+    return `
+      <tr class="proj-fy bg-slate-50/80 cursor-pointer hover:bg-slate-100/70 transition" data-fy="${escapeHtml(g.fy)}">
+        <td colspan="5" class="px-4 py-2">
+          <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+            <svg class="w-2.5 h-2.5 rotate-90 text-slate-300 transition-transform" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" /></svg>
+            ${escapeHtml(formatFY(g.fy))}
+            <span class="pl-fy-meta ml-2 text-[11px] font-normal text-slate-400">• ${g.rows.length} mo • invested ${formatINR(gInv)} • net ${formatINR(gInc - gExp)}</span>
+          </span>
+        </td>
+      </tr>
+      ${monthHtml}`;
+  }).join('');
 }
 
 function recalcProjection() {
-  const incomeEl = $('proj-income');
-  const expenseEl = $('proj-expense');
-  const income = Number(incomeEl && incomeEl.value) || 0;
-  const expense = Number(expenseEl && expenseEl.value) || 0;
-  const surplus = Math.max(0, income - expense);
-  const surplusEl = $('proj-surplus');
-  if (surplusEl) {
-    surplusEl.textContent = formatINR(surplus);
-    surplusEl.classList.toggle('text-emerald-600', surplus > 0);
-    surplusEl.classList.toggle('text-rose-600', surplus === 0 && (income > 0 || expense > 0));
-  }
   const tbody = $('proj-asset-body');
-  if (!tbody) return;
-
-  const assets = PROJ_ASSETS.map(a => ({
-    ...a,
-    value: Math.max(0, Number((tbody.querySelector(`input[data-key="${a.key}"][data-proj="value"]`) || {}).value) || 0),
-    ret: Number((tbody.querySelector(`input[data-key="${a.key}"][data-proj="ret"]`) || {}).value) || 0
-  }));
-  const totalV = assets.reduce((s, a) => s + a.value, 0);
-  const year = new Date().getFullYear();
-  const months = Math.max(0, (PROJ_TARGET_YEAR - year) * 12);
-
-  let corpus = 0;
-  assets.forEach(a => {
-    const weight = totalV > 0 ? a.value / totalV : (surplus > 0 ? 1 / assets.length : 0);
-    const sip = surplus * weight;
-    const fv = projFVAt(a.value, a.ret, sip, months);
-    const gain = fv - a.value - sip * months;
-    corpus += fv;
-    const wEl = tbody.querySelector(`.proj-weight[data-key="${a.key}"]`);
-    const fEl = tbody.querySelector(`.proj-fv[data-key="${a.key}"]`);
-    const gEl = tbody.querySelector(`.proj-gain[data-key="${a.key}"]`);
-    if (wEl) wEl.textContent = totalV > 0 || surplus > 0 ? `${(weight * 100).toFixed(1)}%` : '—';
-    if (fEl) fEl.textContent = formatINR(fv);
-    if (gEl) {
-      gEl.textContent = `${gain >= 0 ? '+' : '-'}${formatINR(Math.abs(gain))}`;
-      gEl.className = `px-4 py-2.5 text-right tabular-nums text-xs proj-gain ${gain >= 0 ? 'text-emerald-600' : 'text-rose-600'}`;
-    }
+  // Asset classes derive from holdings; the return % comes from the row input
+  // (falls back to the class default when the input isn't rendered yet).
+  const assets = projDerivedAssets().map(a => {
+    const retEl = tbody && tbody.querySelector(`input[data-aret="${a.key}"]`);
+    const typed = retEl ? Number(retEl.value) : NaN;
+    return { ...a, ret: Number.isFinite(typed) ? typed : a.ret };
   });
-
-  const totalInvested = totalV + surplus * months;
-  const totalGain = corpus - totalInvested;
+  const monthRows = projMonthRows();
+  const nowKey = localMonthStr();
   const setText = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+
+  // Corpus at Dec 2050 per asset: the current value compounds from today; each
+  // logged month's invested amount compounds from its own month to Dec 2050.
+  const valPeriods = Math.max(0, projMonthDiff(nowKey, PROJ_END_KEY));
+  const calcs = assets.map(a => {
+    const i = (Number(a.ret) || 0) / 100 / 12;
+    const grow = (n) => Math.pow(1 + i, Math.max(0, n));
+    let fv = (Number(a.value) || 0) * grow(valPeriods);
+    let invested = Number(a.value) || 0;
+    monthRows.forEach(({ cfg: mc }) => {
+      const amt = Number(mc.invested && mc.invested[a.key]) || 0;
+      if (amt > 0) {
+        invested += amt;
+        fv += amt * grow(projMonthDiff(mc.month, PROJ_END_KEY));
+      }
+    });
+    return { ...a, fv, gain: fv - invested };
+  });
+  const corpus = calcs.reduce((s, c) => s + c.fv, 0);
+  const totalV = assets.reduce((s, a) => s + (Number(a.value) || 0), 0);
+  const totalLogged = monthRows.reduce((s, r) => s + projInvestedTotal(r.cfg), 0);
+  const totalInvested = totalV + totalLogged;
+  const totalGain = corpus - totalInvested;
+
+  if (tbody) {
+    calcs.forEach(c => {
+      const tr = tbody.querySelector(`tr[data-key="${CSS.escape(c.key)}"]`);
+      if (!tr) return;
+      const fEl = tr.querySelector('.proj-fv');
+      const gEl = tr.querySelector('.proj-gain');
+      if (fEl) fEl.textContent = formatINR(c.fv);
+      if (gEl) {
+        gEl.textContent = `${c.gain >= 0 ? '+' : '-'}${formatINR(Math.abs(c.gain))}`;
+        gEl.className = `px-4 py-2.5 text-right tabular-nums text-xs proj-gain ${c.gain >= 0 ? 'text-emerald-600' : 'text-rose-600'}`;
+      }
+    });
+  }
   setText('proj-total-current', formatINR(totalV));
   setText('proj-total-2050', formatINR(corpus));
   setText('proj-total-gain', `${totalGain >= 0 ? '+' : '-'}${formatINR(Math.abs(totalGain))}`);
@@ -8763,12 +9113,15 @@ function recalcProjection() {
       <p class="mt-1 text-xs text-slate-500">${sub}</p>
     </div>`;
   const kpiHost = $('proj-kpi-cards');
+  const monthSpan = monthRows.length
+    ? `${formatMonthLabel(monthRows[0].cfg.month)} → ${formatMonthLabel(monthRows[monthRows.length - 1].cfg.month)}`
+    : 'No months logged yet';
   if (kpiHost) {
     kpiHost.innerHTML =
-      kpi(`Projected Corpus @ ${PROJ_TARGET_YEAR}`, formatINR(corpus), `In ${months / 12} years at current surplus & returns`, 'text-indigo-700') +
-      kpi('Total Invested', formatINR(totalInvested), `Current ${formatINR(totalV)} + ${formatINR(surplus)}/mo surplus`, 'text-slate-900') +
-      kpi('Est. Investment Gains', `${totalGain >= 0 ? '+' : '-'}${formatINR(Math.abs(totalGain))}`, `${months / 12} yrs • monthly compounding`, totalGain >= 0 ? 'text-emerald-600' : 'text-rose-600') +
-      kpi('Monthly Surplus', formatINR(surplus), `${formatINR(income)} income − ${formatINR(expense)} expenses`, surplus > 0 ? 'text-sky-600' : 'text-slate-500');
+      kpi(`Projected Corpus @ ${PROJ_END_LABEL}`, formatINR(corpus), `${monthRows.length} logged month${monthRows.length === 1 ? '' : 's'} compounding monthly to Dec 2050`, 'text-indigo-700') +
+      kpi('Total Invested', formatINR(totalInvested), `Current ${formatINR(totalV)} + ${formatINR(totalLogged)} logged`, 'text-slate-900') +
+      kpi('Est. Investment Gains', `${totalGain >= 0 ? '+' : '-'}${formatINR(Math.abs(totalGain))}`, `${monthRows.length} months • monthly compounding`, totalGain >= 0 ? 'text-emerald-600' : 'text-rose-600') +
+      kpi('Logged Period', String(monthRows.length), monthSpan, 'text-sky-600');
   }
 
   // Chart — only instantiate while the tab is visible (0×0 canvas otherwise).
@@ -8777,30 +9130,59 @@ function recalcProjection() {
   const visible = $('tab-projection') && !$('tab-projection').classList.contains('hidden');
   if (!canvas || !visible || typeof globalThis.Chart === 'undefined') return;
 
-  const labels = [];
-  const corpusLine = [];
-  const investedLine = [];
-  for (let y = year; y <= PROJ_TARGET_YEAR; y++) {
-    labels.push(String(y));
-    const m = (y - year) * 12;
-    corpusLine.push(Math.round(assets.reduce((s, a) => {
-      const weight = totalV > 0 ? a.value / totalV : (surplus > 0 ? 1 / assets.length : 0);
-      return s + projFVAt(a.value, a.ret, surplus * weight, m);
-    }, 0)));
-    investedLine.push(Math.round(totalV + surplus * m));
-  }
+  // Snapshots: every logged month plus each December from the earliest logged
+  // (or current) year through Dec 2050.
+  const snapSet = new Set(monthRows.map(r => r.cfg.month).filter(m => projMonthDiff(m, PROJ_END_KEY) >= 0));
+  const firstYear = Math.min(
+    Number(nowKey.slice(0, 4)),
+    monthRows.length ? Number(monthRows[0].cfg.month.slice(0, 4)) : Number(nowKey.slice(0, 4))
+  );
+  for (let y = firstYear; y <= 2050; y++) snapSet.add(`${y}-12`);
+  snapSet.add(nowKey);
+  snapSet.add(PROJ_END_KEY);
+  const snaps = [...snapSet].sort();
+
+  const growAsset = (a, n) => {
+    const i = (Number(a.ret) || 0) / 100 / 12;
+    return Math.pow(1 + i, Math.max(0, n));
+  };
+  const corpusAt = (s) => Math.round(assets.reduce((sum, a) => {
+    const v0 = Number(a.value) || 0;
+    let v = s >= nowKey ? v0 * growAsset(a, projMonthDiff(nowKey, s)) : v0;
+    monthRows.forEach(({ cfg: mc }) => {
+      if (mc.month > s) return;
+      const amt = Number(mc.invested && mc.invested[a.key]) || 0;
+      if (amt > 0) v += amt * growAsset(a, projMonthDiff(mc.month, s));
+    });
+    return sum + v;
+  }, 0));
+  const investedAt = (s) => Math.round(totalV + monthRows.reduce((sum, r) =>
+    (r.cfg.month <= s ? sum + projInvestedTotal(r.cfg) : sum), 0));
+
+  const labels = snaps.map(formatMonthLabel);
+  const corpusLine = snaps.map(corpusAt);
+  const investedLine = snaps.map(investedAt);
   state.charts.proj = new globalThis.Chart(canvas, {
     type: 'line',
     data: {
       labels,
       datasets: [
-        { label: `Projected corpus @ ${PROJ_TARGET_YEAR}`, data: corpusLine, borderColor: '#4f46e5', backgroundColor: 'rgba(79,70,229,0.08)', fill: true, tension: 0.3, pointRadius: 0, borderWidth: 2 },
+        { label: `Projected corpus @ ${PROJ_END_LABEL}`, data: corpusLine, borderColor: '#4f46e5', backgroundColor: 'rgba(79,70,229,0.08)', fill: true, tension: 0.3, pointRadius: 0, borderWidth: 2 },
         { label: 'Amount invested', data: investedLine, borderColor: '#94a3b8', borderDash: [5, 4], fill: false, tension: 0, pointRadius: 0, borderWidth: 1.5 }
       ]
     },
     options: {
       responsive: true, maintainAspectRatio: false,
-      plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } } },
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } },
+        tooltip: {
+          callbacks: {
+            title: items => (items[0] ? items[0].label : ''),
+            label: item => ` ${item.dataset.label}: ${formatINR(item.parsed.y)}`
+          }
+        }
+      },
       scales: {
         y: { beginAtZero: true, grid: { color: chartGridColor() }, ticks: { callback: v => (v >= 1e7 ? `₹${(v / 1e7).toFixed(1)}Cr` : v >= 1e5 ? `₹${(v / 1e5).toFixed(1)}L` : `₹${Math.round(v / 1000)}K`) } },
         x: { grid: { display: false }, ticks: { maxTicksLimit: 13 } }
@@ -8813,40 +9195,47 @@ function renderProjectionTab() {
   const section = $('tab-projection');
   if (!section) return;
   const tbody = $('proj-asset-body');
-  if (tbody && !tbody.dataset.built) {
+  if (!tbody) return;
+
+  // One-time wiring: return-% edits recalc live; ledger clicks expand months
+  // and collapse FY groups.
+  if (!tbody.dataset.built) {
     tbody.dataset.built = '1';
-    tbody.innerHTML = PROJ_ASSETS.map(a => `
-      <tr>
-        <td class="px-4 py-2.5 font-medium text-slate-800 whitespace-nowrap">${escapeHtml(a.label)}</td>
-        <td class="px-4 py-2.5 text-right"><input type="number" min="0" step="1000" data-proj="value" data-key="${a.key}" placeholder="0" class="proj-num w-32 text-right rounded-lg border border-slate-300 px-2 py-1.5 text-xs tabular-nums focus:ring-2 focus:ring-indigo-500 outline-none" /></td>
-        <td class="px-4 py-2.5 text-right"><input type="number" step="0.1" data-proj="ret" data-key="${a.key}" value="${a.ret}" class="proj-num w-20 text-right rounded-lg border border-slate-300 px-2 py-1.5 text-xs tabular-nums focus:ring-2 focus:ring-indigo-500 outline-none" /></td>
-        <td class="px-4 py-2.5 text-right tabular-nums text-xs text-slate-500 proj-weight" data-key="${a.key}">—</td>
-        <td class="px-4 py-2.5 text-right tabular-nums text-xs font-semibold text-slate-900 proj-fv" data-key="${a.key}">₹0</td>
-        <td class="px-4 py-2.5 text-right tabular-nums text-xs proj-gain" data-key="${a.key}">₹0</td>
-      </tr>`).join('');
-    section.addEventListener('input', (e) => {
-      if (e.target && e.target.classList && e.target.classList.contains('proj-num')) recalcProjection();
-    });
-    ['proj-income', 'proj-expense'].forEach(id => {
-      const el = $(id);
-      if (el && !el.dataset.bound) { el.dataset.bound = '1'; el.addEventListener('input', recalcProjection); }
+    tbody.addEventListener('input', (e) => {
+      if (e.target && e.target.dataset && e.target.dataset.aret) recalcProjection();
     });
   }
-  // Prefill asset values from the workbook once investment data is available —
-  // retried on each render until it succeeds so an early empty state doesn't
-  // lock in zeros, and never overwrites a value the user already typed.
-  if (!state.projPrefilled && tbody) {
-    const totals = projectionPrefillValues();
-    if (PROJ_ASSETS.some(a => (totals.get(a.key) || 0) > 0)) {
-      state.projPrefilled = true;
-      PROJ_ASSETS.forEach(a => {
-        const v = totals.get(a.key) || 0;
-        if (v <= 0) return;
-        const inp = tbody.querySelector(`input[data-key="${a.key}"][data-proj="value"]`);
-        if (inp && !inp.value) inp.value = Math.round(v);
-      });
-    }
+  const ledgerBody = $('proj-ledger-body');
+  if (ledgerBody && !ledgerBody.dataset.built) {
+    ledgerBody.dataset.built = '1';
+    ledgerBody.addEventListener('click', (e) => {
+      const monthRow = e.target.closest('.proj-month-row');
+      if (monthRow && !e.target.closest('button')) {
+        const m = monthRow.dataset.month;
+        const s = projOpenMonths();
+        if (s.has(m)) s.delete(m); else s.add(m);
+        renderProjLedger();
+        return;
+      }
+      const fyRow = e.target.closest('tr.proj-fy');
+      if (!fyRow) return;
+      const fy = fyRow.dataset.fy;
+      const rows = ledgerBody.querySelectorAll(`tr.proj-m[data-fy="${fy}"]`);
+      const expanded = rows.length > 0 && !rows[0].classList.contains('hidden');
+      rows.forEach(r => r.classList.toggle('hidden', expanded));
+      const svg = fyRow.querySelector('svg');
+      if (svg) svg.classList.toggle('rotate-90', !expanded);
+    });
   }
+
+  // Rebuild asset rows when the derived values change (holdings updates).
+  const assets = projDerivedAssets();
+  const asig = assets.map(a => `${a.key}:${a.value}:${a.label}`).join(';');
+  if (tbody.dataset.asig !== asig) {
+    tbody.dataset.asig = asig;
+    tbody.innerHTML = assets.map(projAssetRowHtml).join('');
+  }
+  renderProjLedger();
   recalcProjection();
 }
 
@@ -10777,6 +11166,14 @@ function bindEvents() {
       renderFuturePlansTab();
     } else if (action === 'plan-node-delete') {
       requestDeletePlanNode(actionEl.dataset.plan, Number(actionEl.dataset.index));
+    } else if (action === 'proj-month-add') {
+      addProjMonth();
+    } else if (action === 'proj-month-save') {
+      const m = actionEl.dataset.month;
+      const panel = m && document.querySelector(`tr.proj-month-panel[data-month="${m}"]`);
+      if (m) saveProjMonth(m, panel);
+    } else if (action === 'proj-month-cancel') {
+      if (actionEl.dataset.month) cancelProjMonth(actionEl.dataset.month);
     } else if (action === 'edit') {
       if (actionEl.dataset.type === 'loan') startLoanEdit(actionEl.dataset.id);
       else if (actionEl.dataset.type === 'liability') startLiabilityEdit(actionEl.dataset.id);
