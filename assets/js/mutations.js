@@ -76,8 +76,8 @@ export const LEDGER_CONFIG = {
   futurePlans: {
     key: 'futurePlans', type: 'futurePlan', sheetName: 'Future Plans', title: 'Future Expense Plans', singular: 'future plan',
     idPrefix: 'plan', opAdd: 'Add Future Plan', opDelete: 'Delete Future Plan', opUpdate: 'Update Future Plan', dateField: 'targetDate',
-    fields: ['name', 'owner', 'budget', 'saved', 'targetDate', 'savings', 'notes'],
-    numbers: ['budget', 'saved'], money: ['budget', 'saved'], dates: ['targetDate'], nativeId: false, hasPhase: false
+    fields: ['name', 'owner', 'budget', 'saved', 'targetDate', 'savings', 'monthlySavings', 'savingsStart', 'notes'],
+    numbers: ['budget', 'saved', 'monthlySavings'], money: ['budget', 'saved', 'monthlySavings'], dates: ['targetDate'], nativeId: false, hasPhase: false
   },
   wealthProjection: {
     key: 'wealthProjection', type: 'wealthProjection', sheetName: 'Wealth 2050', title: 'Wealth 2050 Projection', singular: 'projection config',

@@ -626,6 +626,7 @@ test('futurePlans ledger round-trips through the workbook', async () => {
     actor: { name: 'Dheeraj', email: 'saidheerajgummadi@gmail.com' }, at: '2026-12-28T00:00:00.000Z',
     entry: {
       name: 'Child Education', owner: 'Joint', budget: 1000000, saved: 500000,
+      monthlySavings: 25000, savingsStart: '2027-01',
       targetDate: '2030-06-01',
       savings: formatSavingsSpec([{ vehicle: 'Mutual Fund', amount: 500000 }]),
       notes: 'test plan'
@@ -642,6 +643,8 @@ test('futurePlans ledger round-trips through the workbook', async () => {
   assert.equal(plan.name, 'Child Education');
   assert.equal(plan.budget, 1000000);
   assert.equal(plan.saved, 500000);
+  assert.equal(plan.monthlySavings, 25000);
+  assert.equal(plan.savingsStart, '2027-01');
   assert.equal(plan.targetDate, '2030-06-01');
   assert.equal(parseSavingsSpec(plan.savings)[0].vehicle, 'Mutual Fund');
   assert.ok(back.lists.savingsVehicles.includes('Fixed Deposit (FD)'));

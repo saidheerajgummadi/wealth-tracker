@@ -35,7 +35,7 @@ if (chevron) {
   await chevron.click();
   await page.waitForTimeout(600);
   const panel = await page.evaluate(() => {
-    const td = document.querySelector('#plan-table-body td[colspan="9"]');
+    const td = document.querySelector('#plan-table-body td[colspan="10"]');
     return td ? td.innerText.slice(0, 1200) : 'NO PANEL';
   });
   console.log('PANEL:', panel);

@@ -2094,8 +2094,8 @@ const LEDGER_CONFIG = {
   futurePlans: {
     key: 'futurePlans', type: 'futurePlan', sheetName: 'Future Plans', title: 'Future Expense Plans', singular: 'future plan',
     idPrefix: 'plan', opAdd: 'Add Future Plan', opDelete: 'Delete Future Plan', opUpdate: 'Update Future Plan', dateField: 'targetDate',
-    fields: ['name', 'owner', 'budget', 'saved', 'targetDate', 'savings', 'notes'],
-    numbers: ['budget', 'saved'], money: ['budget', 'saved'], dates: ['targetDate'], nativeId: false, hasPhase: false
+    fields: ['name', 'owner', 'budget', 'saved', 'targetDate', 'savings', 'monthlySavings', 'savingsStart', 'notes'],
+    numbers: ['budget', 'saved', 'monthlySavings'], money: ['budget', 'saved', 'monthlySavings'], dates: ['targetDate'], nativeId: false, hasPhase: false
   },
   wealthProjection: {
     key: 'wealthProjection', type: 'wealthProjection', sheetName: 'Wealth 2050', title: 'Wealth 2050 Projection', singular: 'projection config',
@@ -2990,6 +2990,8 @@ const LEDGER_SHEET_SPECS = [
       { header: 'Owner', field: 'owner', type: 'string', width: 12 },
       { header: 'Budget (INR)', field: 'budget', type: 'money', width: 16 },
       { header: 'Saved (INR)', field: 'saved', type: 'money', width: 16 },
+      { header: 'Monthly Savings (INR)', field: 'monthlySavings', type: 'money', width: 20 },
+      { header: 'Savings Start', field: 'savingsStart', type: 'text', width: 14 },
       { header: 'Target Date', field: 'targetDate', type: 'date', width: 13 },
       { header: 'Savings Breakdown', field: 'savings', type: 'string', width: 48 },
       { header: 'Notes', field: 'notes', type: 'string', width: 30 },
@@ -3092,7 +3094,9 @@ const LEDGER_ALIASES = {
   futurePlans: {
     planname: 'name', name: 'name', owner: 'owner',
     budgetinr: 'budget', budget: 'budget',
-    savedinr: 'saved', saved: 'saved', targetdate: 'targetDate',
+    savedinr: 'saved', saved: 'saved', monthlysavingsinr: 'monthlySavings', monthlysavings: 'monthlySavings', monthlysip: 'monthlySavings',
+    savingsstart: 'savingsStart', savingsfrom: 'savingsStart', savingsmonth: 'savingsStart',
+    targetdate: 'targetDate',
     savingsbreakdown: 'savings', howsaved: 'savings', savings: 'savings',
     notes: 'notes', updatedby: 'updatedBy', updatedat: 'updatedAt', entryid: 'id'
   },
@@ -6575,9 +6579,109 @@ function planGoalCommit(plan, nodes) {
     saved,
     targetDate: plan.targetDate || '',
     savings: formatGoalSpec(cleaned),
+    monthlySavings: Number(plan.monthlySavings) || 0,
+    savingsStart: plan.savingsStart || '',
     notes: plan.notes || ''
   };
   return commitOp(createOp('update', { ledger: 'futurePlans', targetId: plan.id, entry }), 'Goal savings updated');
+}
+
+// Base month ('YYYY-MM') savings are assumed to start from: the configured
+// savings start month when it is in the future, otherwise the current month
+// (elapsed months are already reflected in `saved`).
+function planSavingsBaseMonth(plan) {
+  const now = new Date();
+  const nowKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const start = String(plan && plan.savingsStart || '').slice(0, 7);
+  return start && start > nowKey ? start : nowKey;
+}
+
+function addMonthsToMonthKey(key, months) {
+  const [y, m] = String(key).split('-').map(Number);
+  const d = new Date(y, (m || 1) - 1 + months, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+// Whole months from month-key a to month-key b (b - a).
+function planMonthDiff(aKey, bKey) {
+  const [ay, am] = String(aKey).split('-').map(Number);
+  const [by, bm] = String(bKey).split('-').map(Number);
+  return (by - ay) * 12 + (bm - am);
+}
+
+// Planned monthly pace: the configured monthly savings, or — when unset — the
+// average monthly amount across the plan's dated savings nodes.
+function planSavingsPace(plan) {
+  const configured = Number(plan && plan.monthlySavings) || 0;
+  if (configured > 0) return configured;
+  const dated = planNodesSeed(plan).filter(n => /^\d{4}-\d{2}/.test(String(n.date || '')));
+  if (!dated.length) return 0;
+  const keys = dated.map(n => String(n.date).slice(0, 7)).sort();
+  const span = planMonthDiff(keys[0], keys[keys.length - 1]) + 1;
+  if (!(span > 0)) return 0;
+  const total = dated.reduce((s, n) => s + (Number(n.amount) || 0), 0);
+  return total / span;
+}
+
+// Forecast for a goal plan: whether it is already funded, and — at the planned
+// (or observed) monthly saving pace — when the remaining budget is accumulated.
+function planForecast(plan) {
+  const budget = Number(plan && plan.budget) || 0;
+  const saved = planSavedTotal(plan);
+  const remaining = Math.max(0, budget - saved);
+  if (!(budget > 0)) return { status: 'no-budget', saved, remaining };
+  if (remaining <= 0.009) return { status: 'reached', eta: 'done', saved, remaining };
+  const configuredMonthly = Number(plan && plan.monthlySavings) || 0;
+  const monthly = configuredMonthly > 0 ? configuredMonthly : planSavingsPace(plan);
+  if (!(monthly > 0)) return { status: 'no-pace', saved, remaining };
+  const months = Math.max(1, Math.ceil(remaining / monthly));
+  const eta = addMonthsToMonthKey(planSavingsBaseMonth(plan), months);
+  return {
+    status: 'projected',
+    eta,
+    months,
+    monthly,
+    source: configuredMonthly > 0 ? 'planned' : 'observed',
+    saved,
+    remaining,
+    targetKey: String(plan && plan.targetDate || '').slice(0, 7)
+  };
+}
+
+// Compare a forecast's predicted month against the plan's target month.
+function planForecastVerdict(forecast) {
+  if (!forecast || forecast.status !== 'projected' || !forecast.targetKey) return null;
+  const diff = planMonthDiff(forecast.eta, forecast.targetKey); // target - predicted
+  if (diff >= 0) return { tone: 'ok', label: diff === 0 ? 'On target' : 'On track' };
+  return { tone: 'late', label: `${-diff} mo late` };
+}
+
+// Show the projected completion date as a hint — the target date field itself
+// stays optional and is never auto-filled.
+function updatePlanTargetSuggestion() {
+  const budgetEl = $('plan-budget');
+  const monthlyEl = $('plan-monthly');
+  const hintEl = $('plan-target-hint');
+  if (!budgetEl || !monthlyEl || !hintEl) return;
+  const editingPlan = state.editingPlanId ? planById(state.editingPlanId) : null;
+  const draft = {
+    budget: Number(budgetEl.value) || 0,
+    saved: editingPlan ? planSavedTotal(editingPlan) : 0,
+    savings: editingPlan ? (editingPlan.savings || '') : '',
+    monthlySavings: Number(monthlyEl.value) || 0,
+    savingsStart: ($('plan-savings-start') || {}).value || '',
+    targetDate: ($('plan-target') || {}).value || ''
+  };
+  const forecast = planForecast(draft);
+  if (forecast.status === 'no-budget' || forecast.status === 'no-pace') { hintEl.textContent = ''; return; }
+  if (forecast.status === 'reached') {
+    hintEl.textContent = 'Already fully funded at this budget.';
+    return;
+  }
+  const verdict = planForecastVerdict(forecast);
+  const paceNote = forecast.source === 'observed' ? ' (based on recorded savings)' : '';
+  const suffix = verdict ? ` — ${verdict.label.toLowerCase()}` : '';
+  hintEl.textContent = `Projected ~${formatMonthLabel(forecast.eta)} at this saving pace${paceNote}${suffix}`;
 }
 
 const goalVehicleBadge = (vehicle) => {
@@ -6612,6 +6716,23 @@ function renderPlanGoalPanel(plan) {
     monthsLeft = Math.max(0, (ty - now.getFullYear()) * 12 + (tm - (now.getMonth() + 1)));
   }
   const monthlyNeeded = monthsLeft != null && monthsLeft > 0 ? remaining / monthsLeft : remaining;
+  const monthlySavings = Number(plan.monthlySavings) || 0;
+  const observedPace = monthlySavings > 0 ? 0 : planSavingsPace(plan);
+  const forecast = planForecast(plan);
+  // Predicted completion vs the target date — on track, or how far past it.
+  let forecastHtml = '';
+  if (forecast.status === 'reached') {
+    forecastHtml = ' • <span class="font-semibold text-emerald-600">Predicted: Reached</span>';
+  } else if (forecast.status === 'projected') {
+    const verdict = planForecastVerdict(forecast);
+    let verdictHtml = '';
+    if (verdict) {
+      verdictHtml = verdict.tone === 'late'
+        ? ` <span class="text-amber-600 font-medium">— ${escapeHtml(verdict.label.toLowerCase())}</span>`
+        : ` <span class="text-emerald-600">— ${escapeHtml(verdict.label.toLowerCase())}</span>`;
+    }
+    forecastHtml = ` • <span class="font-semibold text-violet-700">Predicted ${escapeHtml(formatMonthLabel(forecast.eta))}</span>${verdictHtml}`;
+  }
   const nodes = planNodesSeed(plan);
   const nodeTotal = nodes.reduce((s, n) => s + (Number(n.amount) || 0), 0);
   const editing = state.editingPlanNode && state.editingPlanNode.planId === plan.id ? state.editingPlanNode.index : -1;
@@ -6656,7 +6777,10 @@ function renderPlanGoalPanel(plan) {
         <span class="whitespace-nowrap">
           Budget ${formatINR(budget)} • Saved ${formatINR(saved)} •
           <span class="font-semibold ${remaining > 0 ? 'text-amber-600' : 'text-emerald-600'}">${remaining > 0 ? `Yet to save ${formatINR(remaining)}` : (over > 0.009 ? `Over by ${formatINR(over)}` : 'Fully funded')}</span>
+          ${monthlySavings > 0 ? ` • Saving ${formatINR(monthlySavings)}/mo` : (observedPace > 0 ? ` • ~${formatINR(Math.round(observedPace))}/mo observed` : '')}
+          ${plan.savingsStart ? ` • From ${escapeHtml(formatMonthLabel(String(plan.savingsStart).slice(0, 7)))}` : ''}
           ${target ? ` • Target ${escapeHtml(formatMonthLabel(target))}` : ''}
+          ${forecastHtml}
           ${monthlyNeeded > 0 && remaining > 0 ? ` • ~${formatINR(Math.ceil(monthlyNeeded))}/mo needed` : ''}
         </span>
       </div>
@@ -6762,6 +6886,8 @@ function requestDeletePlanNode(planId, index) {
 function resetPlanForm() {
   const form = $('form-plan');
   if (form) form.reset();
+  const hintEl = $('plan-target-hint');
+  if (hintEl) hintEl.textContent = '';
   state.editingPlanId = null;
   state.editingPlanNode = null;
   const cancelBtn = $('plan-cancel-edit');
@@ -6778,6 +6904,8 @@ function startPlanEdit(id) {
   $('plan-name').value = plan.name || '';
   $('plan-owner').value = plan.owner || '';
   $('plan-budget').value = plan.budget || '';
+  $('plan-monthly').value = plan.monthlySavings || '';
+  $('plan-savings-start').value = (plan.savingsStart || '').slice(0, 7);
   $('plan-target').value = plan.targetDate || '';
   $('plan-notes').value = plan.notes || '';
   const cancelBtn = $('plan-cancel-edit');
@@ -6786,6 +6914,7 @@ function startPlanEdit(id) {
   if (submitBtn) submitBtn.textContent = 'Save Changes';
   const form = $('form-plan');
   if (form) form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  updatePlanTargetSuggestion();
 }
 
 function cancelPlanEdit() {
@@ -6864,6 +6993,22 @@ function renderFuturePlansTab() {
     const expanded = state.expandedPortfolios.has(expandKey);
     const chevron = `<button type="button" data-action="toggle-portfolio" data-key="${escapeHtml(expandKey)}" aria-expanded="${expanded}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${escapeHtml(r.name || 'goal')} savings" title="${expanded ? 'Collapse' : 'Expand'} savings nodes" class="inline-flex items-center justify-center w-5 h-5 rounded text-violet-600 hover:bg-violet-50 transition shrink-0"><svg class="w-3.5 h-3.5 transition-transform ${expanded ? 'rotate-90' : ''}" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" /></svg></button>`;
     const barColor = saved >= budget && budget > 0 ? 'bg-emerald-500' : 'bg-violet-500';
+    const forecast = planForecast(r);
+    let predictedCell = '<span class="text-slate-400">—</span>';
+    if (forecast.status === 'reached') {
+      predictedCell = `<div class="text-xs font-semibold text-emerald-600">Reached</div><div class="text-[10px] text-emerald-600">Fully funded</div>`;
+    } else if (forecast.status === 'projected') {
+      const verdict = planForecastVerdict(forecast);
+      const paceLabel = `${formatINR(Math.round(forecast.monthly))}/mo${forecast.source === 'observed' ? ' avg' : ''}`;
+      const badge = verdict
+        ? `<div class="text-[10px] font-medium ${verdict.tone === 'late' ? 'text-amber-600' : 'text-emerald-600'}">${escapeHtml(verdict.label)}</div>`
+        : `<div class="text-[10px] text-slate-400">${escapeHtml(paceLabel)}</div>`;
+      const title = `Predicted at ${paceLabel}: ${formatINR(forecast.remaining)} more over ${forecast.months} month${forecast.months === 1 ? '' : 's'}`;
+      predictedCell = `<div class="text-xs font-semibold text-violet-700" title="${escapeHtml(title)}">${escapeHtml(formatMonthLabel(forecast.eta))}</div>${badge}`;
+    } else if (forecast.status === 'no-pace') {
+      predictedCell = '<span class="text-slate-400">—</span><div class="text-[10px] text-slate-400">Set monthly saving</div>';
+    }
+    const targetCell = r.targetDate ? escapeHtml(formatMonthLabel(r.targetDate)) : '<span class="text-slate-400">—</span>';
     return `
       <tr class="hover:bg-slate-50 transition align-top ${expanded ? 'bg-violet-50/30' : ''}">
         <td class="px-4 py-3">
@@ -6887,14 +7032,15 @@ function renderFuturePlansTab() {
           </div>
           <div class="text-[11px] text-slate-400 mt-0.5 tabular-nums">${remainingRow > 0 ? `${formatINR(remainingRow)} yet to save` : 'Fully funded'}</div>
         </td>
-        <td class="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">${r.targetDate ? escapeHtml(formatMonthLabel(r.targetDate)) : '—'}</td>
+        <td class="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">${targetCell}</td>
+        <td class="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">${predictedCell}</td>
         <td class="px-4 py-3 min-w-[200px]">${savingsHtml}</td>
         ${updatedCell(r)}
         ${actionsCell('futurePlan', r.id, { editable: true })}
       </tr>
-      ${expanded ? `<tr class="bg-violet-50/20"><td colspan="9" class="px-4 pb-3 pt-1">${renderPlanGoalPanel(r)}</td></tr>` : ''}
+      ${expanded ? `<tr class="bg-violet-50/20"><td colspan="10" class="px-4 pb-3 pt-1">${renderPlanGoalPanel(r)}</td></tr>` : ''}
     `;
-  }).join('') : `<tr><td colspan="9" class="px-4 py-8 text-center text-xs text-slate-400">${all.length ? 'No plans match your filters.' : 'No future expense plans yet — add your first plan using the form above.'}</td></tr>`;
+  }).join('') : `<tr><td colspan="10" class="px-4 py-8 text-center text-xs text-slate-400">${all.length ? 'No plans match your filters.' : 'No future expense plans yet — add your first plan using the form above.'}</td></tr>`;
 }
 
 // ---------- TAB: FIRE / RETIREMENT -------------------------------------------------
@@ -10882,6 +11028,8 @@ function bindFormHandlers() {
       if (budget < 0) { showToast('Budget cannot be negative.', 'error'); return; }
       const editingId = state.editingPlanId;
       const existing = editingId ? planById(editingId) : null;
+      const monthlySavings = Number($('plan-monthly').value) || 0;
+      const savingsStart = ($('plan-savings-start').value || '').slice(0, 7);
       const entry = {
         id: editingId || undefined,
         name,
@@ -10890,6 +11038,8 @@ function bindFormHandlers() {
         saved: existing ? planSavedTotal(existing) : 0,
         targetDate: $('plan-target').value || '',
         savings: existing ? (existing.savings || '') : '',
+        monthlySavings,
+        savingsStart,
         notes: $('plan-notes').value.trim()
       };
       const opPayload = editingId
@@ -10900,6 +11050,10 @@ function bindFormHandlers() {
         resetPlanForm();
         renderFuturePlansTab();
       }
+    });
+    ['plan-budget', 'plan-monthly', 'plan-savings-start', 'plan-target'].forEach(id => {
+      const el = $(id);
+      if (el) el.addEventListener('input', updatePlanTargetSuggestion);
     });
   }
 

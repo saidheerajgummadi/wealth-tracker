@@ -342,6 +342,8 @@ export const LEDGER_SHEET_SPECS = [
       { header: 'Owner', field: 'owner', type: 'string', width: 12 },
       { header: 'Budget (INR)', field: 'budget', type: 'money', width: 16 },
       { header: 'Saved (INR)', field: 'saved', type: 'money', width: 16 },
+      { header: 'Monthly Savings (INR)', field: 'monthlySavings', type: 'money', width: 20 },
+      { header: 'Savings Start', field: 'savingsStart', type: 'text', width: 14 },
       { header: 'Target Date', field: 'targetDate', type: 'date', width: 13 },
       { header: 'Savings Breakdown', field: 'savings', type: 'string', width: 48 },
       { header: 'Notes', field: 'notes', type: 'string', width: 30 },
@@ -444,7 +446,9 @@ const LEDGER_ALIASES = {
   futurePlans: {
     planname: 'name', name: 'name', owner: 'owner',
     budgetinr: 'budget', budget: 'budget',
-    savedinr: 'saved', saved: 'saved', targetdate: 'targetDate',
+    savedinr: 'saved', saved: 'saved', monthlysavingsinr: 'monthlySavings', monthlysavings: 'monthlySavings', monthlysip: 'monthlySavings',
+    savingsstart: 'savingsStart', savingsfrom: 'savingsStart', savingsmonth: 'savingsStart',
+    targetdate: 'targetDate',
     savingsbreakdown: 'savings', howsaved: 'savings', savings: 'savings',
     notes: 'notes', updatedby: 'updatedBy', updatedat: 'updatedAt', entryid: 'id'
   },
