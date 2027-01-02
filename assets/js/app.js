@@ -1947,7 +1947,7 @@ function updateConnectionUI() {
           ? 'Saving changes directly to data/wealth-tracker.xlsx…'
           : `Your data comes from data/wealth-tracker.xlsx and every edit is written straight back to that file by the local dev server${state.localDiskSavedAt ? ` (last saved ${formatDateTime(state.localDiskSavedAt)})` : ''}.`;
     } else {
-      bannerText.textContent = 'Your data comes from data/wealth-tracker.xlsx in this repository. Edits are saved in this browser only — click Connect GitHub to commit them to the workbook automatically, or use Download Excel / Import Excel on the Overview tab.';
+      bannerText.textContent = 'Your data comes from data/wealth-tracker.xlsx in this repository. Edits are saved in this browser only — click Connect GitHub to commit them to the workbook automatically, or use Download Excel on the Overview tab.';
     }
   }
   if (bannerDot) {

@@ -2,12 +2,12 @@
 
 A GitHub Pages web app for tracking **income, expenses, marriage split & settlement, investments (pre/post-marriage & expandable Indian equities portfolio), loans & repayments, liabilities & FY repayment summaries, customizable categories, and full audit/access logs** — backed by an Excel workbook stored at [`data/wealth-tracker.xlsx`](data/wealth-tracker.xlsx).
 
-When GitHub sync is configured (through the server-side secrets env file or a token saved in this browser), every add, delete, category change, or Excel import in the UI commits an updated `data/wealth-tracker.xlsx` to GitHub using the GitHub REST Contents API. Otherwise edits stay in the browser and can be moved via Download/Import Excel.
+When GitHub sync is configured (through the server-side secrets env file or a token saved in this browser), every add, delete, category change, or Excel import in the UI commits an updated `data/wealth-tracker.xlsx` to GitHub using the GitHub REST Contents API. Otherwise edits stay in the browser and can be exported via Download Excel.
 
 ## What's Inside
 
 - **10 visible tabs**:
-  1. **Overview** — 8 KPI cards, 4 interactive Chart.js charts, Workbook & Data card (`Download Excel`, `Import Excel`, `Open on GitHub`). Focuses on income, expenses, assets and liabilities; marriage expenses stay in the Marriage tab.
+  1. **Overview** — 8 KPI cards, 4 interactive Chart.js charts, and a `Download Excel` button. Focuses on income, expenses, assets and liabilities; marriage expenses stay in the Marriage tab.
   2. **Income** — Log, filter, search, delete, owner/source/month breakdowns.
   3. **Expenses** — Need/Want/Luxury tiers, categories, payment modes, breakdowns.
   4. **Marriage** — Event & expense tracking, interactive Dheeraj ↔ Lasya split calculator (50/50, 100%, custom), live settlement summary showing who owes whom.
